@@ -1,3 +1,3 @@
 [workspace]
 resolver = "2"
-members = ["01-variables", "02-types", "03-ownership", "04-structs", "05-collections", "06-errors", "07-iterators", "08-traits", "09-modules", "textstat"]
+members = ["01-variables", "02-types", "03-ownership", "04-structs", "05-collections", "06-errors", "07-iterators", "08-traits", "09-modules", "10-testing", "textstat"]
