@@ -66,3 +66,15 @@ impl TextStats {
         top_n
     }
 }
+
+#[cfg(test)]
+mod unit_tests {
+    use super::*;
+
+    #[test]
+    fn test_word_frequency() {
+        let word_freq = TextStats::build_frequencies("This is my text to test");
+        assert_eq!(word_freq.get("This"), Some(&1));
+        assert_eq!(word_freq.get("text"), Some(&1));
+    }
+}
