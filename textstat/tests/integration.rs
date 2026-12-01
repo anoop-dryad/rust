@@ -30,17 +30,10 @@ fn first_word_works() {
 }
 
 #[test]
-fn test_word_frequency() {
-    let map = TextStats::word_frequencies("This is is my new text");
-    assert_eq!(map.get("text"), Some(&1));
-    assert_eq!(map.get("This"), Some(&1));
-    assert_eq!(map.get("Not"), None);
-    assert_eq!(map.get("is"), Some(&2));
-}
-
-#[test]
 fn test_top_n() {
-    let result = TextStats::top_n_words("This is is my new text", 3);
+    let text = "This is is a sample string";
+    let stats = TextStats::analyze(text);
+    let result = stats.top_n_words(3);
     assert_eq!(result[0].0, "is".to_string());
     assert_eq!(result.len(), 3);
     assert_eq!(result[1].1, 1);

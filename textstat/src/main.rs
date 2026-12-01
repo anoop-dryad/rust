@@ -16,7 +16,11 @@ fn main() {
 
     match run(path) {
         Ok(stats) => {
-            println!("{}", stats.summary())
+            println!("{}", stats.summary());
+            println!("Top words:");
+            for (word, count) in stats.top_n_words(3) {
+                println!("  {word}  ({count})");
+            }
         }
         Err(err) => eprintln!("Error reading path {path} : {err}"),
     };
