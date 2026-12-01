@@ -5,6 +5,7 @@ pub struct TextStats {
     char_count: usize,
     word_count: usize,
     line_count: usize,
+    word_frequency: HashMap<String, usize>,
 }
 
 impl TextStats {
@@ -13,10 +14,12 @@ impl TextStats {
         let char_count = text.chars().count();
         let word_count = text.split_whitespace().count();
         let line_count = text.lines().count();
+        let word_frequency = Self::build_frequencies(text);
         TextStats {
             char_count,
             word_count,
             line_count,
+            word_frequency,
         }
     }
 
@@ -43,7 +46,7 @@ impl TextStats {
         self.line_count
     }
 
-    pub fn word_frequencies(text: &str) -> HashMap<String, usize> {
+    fn build_frequencies(text: &str) -> HashMap<String, usize> {
         let mut map: HashMap<String, usize> = HashMap::new();
         for ele in text.split_whitespace() {
             *map.entry(ele.to_string()).or_insert(0) += 1;
@@ -52,10 +55,13 @@ impl TextStats {
         map
     }
 
-    pub fn top_n_words(text: &str, n: usize) -> Vec<(String, usize)> {
-        let word_freq = TextStats::word_frequencies(text);
-        let mut vector: Vec<(String, usize)> = word_freq.into_iter().collect();
-        vector.sort_by(|a, b| b.1.cmp(&a.1));
+    pub fn top_n_words(&self, n: usize) -> Vec<(String, usize)> {
+        let mut vector: Vec<(String, usize)> = self
+            .word_frequency
+            .iter()
+            .map(|(k, v)| (k.clone(), *v))
+            .collect();
+        vector.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0))); // second comp for the tie break to sort alphabatically.
         let top_n: Vec<(String, usize)> = vector.into_iter().take(n).collect();
         top_n
     }
