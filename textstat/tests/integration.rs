@@ -25,10 +25,10 @@ fn multiple_lines() {
 
 #[test]
 fn test_top_n() {
-    let text = "This is is a sample string";
+    let text = "This this is is a sample sample string";
     let stats = TextStats::analyze(text);
     let result = stats.top_k_words(3);
-    assert_eq!(result[0].0, "is".to_string());
+    assert_eq!(result[0].0, "sample".to_string()); // sorting in picture
     assert_eq!(result.len(), 3);
-    assert_eq!(result[1].1, 1);
+    assert_eq!(result[1].1, 2);
 }
