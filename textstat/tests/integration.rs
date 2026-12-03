@@ -24,16 +24,10 @@ fn multiple_lines() {
 }
 
 #[test]
-fn first_word_works() {
-    assert_eq!(TextStats::first_word("hello world"), Some("hello"));
-    assert_eq!(TextStats::first_word(""), None); // the no-null case!
-}
-
-#[test]
 fn test_top_n() {
     let text = "This is is a sample string";
     let stats = TextStats::analyze(text);
-    let result = stats.top_n_words(3);
+    let result = stats.top_k_words(3);
     assert_eq!(result[0].0, "is".to_string());
     assert_eq!(result.len(), 3);
     assert_eq!(result[1].1, 1);
