@@ -17,9 +17,6 @@ impl TextStats {
     pub fn line_count(&self) -> usize {
         self.line_count
     }
-    pub fn word_frequency(&self) -> &HashMap<String, usize> {
-        &self.word_frequency
-    }
 
     /// Analyze the given text and compute its statistics.
     pub fn analyze(content: &str) -> Self {
@@ -39,7 +36,10 @@ impl TextStats {
     fn build_word_frequency(content: &str) -> HashMap<String, usize> {
         let mut frequency_map: HashMap<String, usize> = HashMap::new();
         for word in content.split_whitespace() {
-            *frequency_map.entry(word.to_string()).or_insert(0) += 1
+            let normalized_word = Self::normalize(word);
+            if !normalized_word.is_empty() {
+                *frequency_map.entry(normalized_word).or_insert(0) += 1
+            }
         }
         frequency_map
     }
@@ -51,7 +51,7 @@ impl TextStats {
             .map(|(k, v)| (k.clone(), *v))
             .collect();
 
-        freq_tuple.sort_by(|a, b| b.1.cmp(&a.1).then(b.0.cmp(&a.0)));
+        freq_tuple.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
         freq_tuple.into_iter().take(k).collect()
     }
     /// Build a human-readable summary line.
@@ -60,6 +60,13 @@ impl TextStats {
             "Word Count : {}\nChar Count : {}\nLine Count : {}\n",
             self.word_count, self.char_count, self.line_count,
         )
+    }
+
+    fn normalize(word: &str) -> String {
+        word.chars()
+            .filter(|a| a.is_alphanumeric())
+            .collect::<String>()
+            .to_lowercase()
     }
 }
 
@@ -70,7 +77,22 @@ mod unit_tests {
     #[test]
     fn test_word_frequency() {
         let word_freq = TextStats::build_word_frequency("This is my text to test");
-        assert_eq!(word_freq.get("This"), Some(&1));
+        assert_eq!(word_freq.get("this"), Some(&1));
         assert_eq!(word_freq.get("text"), Some(&1));
+    }
+
+    #[test]
+    fn test_normalize() {
+        let candidates: Vec<(String, String)> = vec![
+            ("&&&".to_string(), "".to_string()),
+            ("Anoop".to_string(), "anoop".to_string()),
+            ("2345".to_string(), "2345".to_string()),
+            ("123$$%%87".to_string(), "12387".to_string()),
+        ];
+
+        for (input, result) in candidates {
+            let normalized_word = TextStats::normalize(&input);
+            assert_eq!(normalized_word, result);
+        }
     }
 }

@@ -28,11 +28,13 @@ fn main() {
 
     match run(path) {
         Ok(stats) => {
-            println!("{}", stats.summary());
-            println!("top {top_k} words");
+            println!();
+            println!("** Text Stat Summary **\n\n{}", stats.summary());
+            println!("** Top {top_k} Words **\n");
             for (word, count) in stats.top_k_words(top_k) {
                 println!("{word} -- {count}");
             }
+            println!();
         }
         Err(e) => {
             eprintln!("error occured while redaing the file ocntent : {e}");
