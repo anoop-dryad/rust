@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 #[derive(Debug)]
 pub struct TextStats {
     char_count: usize,
@@ -35,11 +35,14 @@ impl TextStats {
 
     fn build_word_frequency(content: &str) -> HashMap<String, usize> {
         let mut frequency_map: HashMap<String, usize> = HashMap::new();
+        let stop_words = Self::stop_words();
         for word in content.split_whitespace() {
             let normalized_word = Self::normalize(word);
-            if !normalized_word.is_empty() {
-                *frequency_map.entry(normalized_word).or_insert(0) += 1
+            if normalized_word.is_empty() || stop_words.contains(normalized_word.as_str()) {
+                continue;
             }
+
+            *frequency_map.entry(normalized_word).or_insert(0) += 1;
         }
         frequency_map
     }
@@ -68,6 +71,12 @@ impl TextStats {
             .collect::<String>()
             .to_lowercase()
     }
+
+    fn stop_words() -> HashSet<&'static str> {
+        ["a", "for", "of", "the", "is", "and", "or"]
+            .into_iter()
+            .collect()
+    }
 }
 
 #[cfg(test)]
@@ -76,8 +85,8 @@ mod unit_tests {
 
     #[test]
     fn test_word_frequency() {
-        let word_freq = TextStats::build_word_frequency("This is my text to test");
-        assert_eq!(word_freq.get("this"), Some(&1));
+        let word_freq = TextStats::build_word_frequency("This this is is is is my text to test");
+        assert_eq!(word_freq.get("this"), Some(&2));
         assert_eq!(word_freq.get("text"), Some(&1));
     }
 
@@ -94,5 +103,12 @@ mod unit_tests {
             let normalized_word = TextStats::normalize(&input);
             assert_eq!(normalized_word, result);
         }
+    }
+
+    #[test]
+    fn stop_words_filtered_regardless_of_case() {
+        let map = TextStats::build_word_frequency("The the THE, cargo");
+        assert_eq!(map.get("the"), None); // all case/punct variants filtered
+        assert_eq!(map.get("cargo"), Some(&1));
     }
 }
