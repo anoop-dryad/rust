@@ -13,5 +13,6 @@ members = [
     "10-testing",
     "11-lifetimes",
     "12-smart-pointers",
+    "projects/problem-solving",
     "projects/textstat",
 ]
