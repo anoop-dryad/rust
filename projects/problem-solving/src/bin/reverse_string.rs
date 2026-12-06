@@ -1,5 +1,13 @@
 use std::env;
 
+/*
+Your task is to reverse a given string.
+Some examples:
+Turn "stressed" into "desserts".
+Turn "strops" into "sports".
+Turn "racecar" into "racecar".
+*/
+
 fn main() {
     let args: Vec<String> = env::args().collect();
     let text_to_reverse = match args.get(1) {
