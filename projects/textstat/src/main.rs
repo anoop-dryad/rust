@@ -1,5 +1,5 @@
-use std::env;
-use textstat::run;
+use std::{env, path::Path};
+use textstat::{run, run_dir};
 
 // main should just be an orchestrator interface and an only connection between the outside world and library.
 
@@ -26,18 +26,41 @@ fn main() {
         None => 2,
     };
 
-    match run(path) {
-        Ok(stats) => {
-            println!();
-            println!("** Text Stat Summary **\n\n{}", stats.summary());
-            println!("** Top {top_k} Words **\n");
-            for (word, count) in stats.top_k_words(top_k) {
-                println!("{word} -- {count}");
+    if Path::new(path).is_dir() {
+        match run_dir(path) {
+            Ok(stats) => {
+                for (path, textstat) in stats {
+                    println!();
+                    println!(
+                        "** Text Stat Summary for the file {:?} **\n\n{}",
+                        path.as_path(),
+                        textstat.summary()
+                    );
+                    println!("** Top {top_k} Words **\n");
+                    for (word, count) in textstat.top_k_words(top_k) {
+                        println!("{word} -- {count}");
+                    }
+                    println!();
+                }
             }
-            println!();
+            Err(e) => {
+                eprintln!("error occured while reading the dir content : {e}");
+            }
         }
-        Err(e) => {
-            eprintln!("error occured while redaing the file ocntent : {e}");
+    } else {
+        match run(path) {
+            Ok(stats) => {
+                println!();
+                println!("** Text Stat Summary **\n\n{}", stats.summary());
+                println!("** Top {top_k} Words **\n");
+                for (word, count) in stats.top_k_words(top_k) {
+                    println!("{word} -- {count}");
+                }
+                println!();
+            }
+            Err(e) => {
+                eprintln!("error occured while redaing the file ocntent : {e}");
+            }
         }
     }
 }
