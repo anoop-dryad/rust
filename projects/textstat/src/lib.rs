@@ -28,7 +28,9 @@ pub fn run_dir(path: &str) -> Result<Vec<(PathBuf, TextStats)>, AppError> {
         });
     }
     drop(tx);
-    Ok(rx.into_iter().collect())
+    let mut results: Vec<(PathBuf, TextStats)> = rx.into_iter().collect();
+    results.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+    Ok(results)
 }
 
 fn get_files(folder_path: &str) -> Result<Vec<PathBuf>, AppError> {
