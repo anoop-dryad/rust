@@ -33,13 +33,14 @@ or K8s replica pods pulling from SQS — this is that primitive, in Rust.
 ## Architecture
 
 ```
-                         ┌───────────────────────────────────────────┐
-                         │                ThreadPool                  │
-  caller                 │                                            │
-  ──── execute(job) ────►│  sender: Sender<Job> ──┐                   │
-                         │                        │   workers: Vec<Worker>
-                         └────────────────────────┼───────────────────┘
-                                                  │ send
+                             ┌───────────────────────────────────────────┐
+                             │                ThreadPool                 │
+      caller                 │                                           │
+      ──── execute(job) ────►│         sender: Sender<Job>               │
+                             │         workers: Vec<Worker>              │
+                             └───────────────────────────────────────────┘
+                                                  │
+                                                  │send (job)
                                                   ▼
                                    ┌──────────────────────────────┐
                                    │   mpsc channel  (job queue)  │
@@ -48,7 +49,7 @@ or K8s replica pods pulling from SQS — this is that primitive, in Rust.
                                         Arc<Mutex<Receiver<Job>>>   (ONE receiver,
                                                    │                 SHARED by all workers)
                  ┌─────────────────────────────────┼─────────────────────────────────┐
-                 ▼                                  ▼                                  ▼
+                 ▼                                 ▼                                 ▼
           ┌─────────────┐                    ┌─────────────┐                    ┌─────────────┐
           │  Worker 0   │                    │  Worker 1   │                    │  Worker N-1 │
           │  (thread)   │                    │  (thread)   │                    │  (thread)   │
