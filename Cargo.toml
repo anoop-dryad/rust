@@ -16,4 +16,5 @@ members = [
     "13-concurrency",
     "projects/problem-solving",
     "projects/textstat",
+    "projects/threadpool",
 ]
