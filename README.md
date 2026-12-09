@@ -1,6 +1,6 @@
-# Rust-Learning
+# Rust
 
-A cargo **workspace** for a focused Rust learning. Each concept we cover
+A cargo **workspace** for a focused Rust. Each concept we cover
 lives in its own numbered package folder, so every snippet is runnable,
 lintable, and testable on its own — while `cargo` treats the whole repo as one
 project.
