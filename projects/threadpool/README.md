@@ -8,11 +8,13 @@ fixes the "one thread per task" problem (e.g. `textstat`'s `run_dir`, which spaw
 thread per file).
 
 ```rust
-let pool = ThreadPool::new(4);        // 4 worker threads
+let pool = ThreadPool::new(4);                 // 4 worker threads
 for i in 0..8 {
-    pool.execute(move || println!("job {i} ran"));
+    pool.execute(i, move || { /* work */ });   // (job_id, closure)
 }
+// pool drops at end of scope → waits for all jobs → clean shutdown
 ```
+ 
 
 ---
 
@@ -35,31 +37,35 @@ or K8s replica pods pulling from SQS — this is that primitive, in Rust.
 ```
                              ┌───────────────────────────────────────────┐
                              │                ThreadPool                 │
-      caller                 │                                           │
-      ──── execute(job) ────►│         sender: Sender<Job>               │
+                             │                                           │
+  caller──execute(id, job)──►│         sender: Sender<Task>              │
                              │         workers: Vec<Worker>              │
                              └───────────────────────────────────────────┘
                                                   │
-                                                  │send (job)
+                                                  │send (Task)
                                                   ▼
                                    ┌──────────────────────────────┐
                                    │   mpsc channel  (job queue)  │
                                    └───────────────┬──────────────┘
                                                    │
-                                        Arc<Mutex<Receiver<Job>>>   (ONE receiver,
+                                        Arc<Mutex<Receiver<Task>>>   (ONE receiver,
                                                    │                 SHARED by all workers)
                  ┌─────────────────────────────────┼─────────────────────────────────┐
                  ▼                                 ▼                                 ▼
           ┌─────────────┐                    ┌─────────────┐                    ┌─────────────┐
           │  Worker 0   │                    │  Worker 1   │                    │  Worker N-1 │
-          │  (thread)   │                    │  (thread)   │                    │  (thread)   │
+          │  (thread)   │                    │  (thread)   │                    │   (thread)  │
+          │             │                    │             │                    │             │
           │  loop {     │                    │  loop {     │                    │  loop {     │
           │   lock      │                    │   lock      │                    │   lock      │
-          │   recv()  ──┼── takes one job    │   recv()    │                    │   recv()    │
+          │   recv()    │                    │   recv()    │                    │   recv()    │
           │   unlock    │                    │   unlock    │                    │   unlock    │
-          │   job()   ──┼── runs it (no lock)│   job()     │                    │   job()     │
+          │   job()     │                    │   job()     │                    │   job()     │
           │  }          │                    │  }          │                    │  }          │
           └─────────────┘                    └─────────────┘                    └─────────────┘
+
+          Each worker:  lock → recv() ONE Task → unlock → run job() WITHOUT the lock
+          dispatch is serialized by the Mutex; execution runs in parallel
 ```
 
 **Two types:**
@@ -67,11 +73,12 @@ or K8s replica pods pulling from SQS — this is that primitive, in Rust.
   + the `workers`.
 - **`Worker`** (private) — one OS thread + an `id`, running the receive loop.
 
-**The job type:**
+**What flows through the channel — a `Task`:**
 ```rust
 type Job = Box<dyn FnOnce() + Send + 'static>;
+struct Task { id: usize, job: Job }        // a job tagged with an id, for tracing
 ```
-A job is a **closure** (behavior + captured data), type-erased behind a boxed trait
+`Job` is a **closure** (behavior + captured data), type-erased behind a boxed trait
 object so any closure fits in the queue.
 - `FnOnce` — runs once (the most permissive callable bound → accepts any closure)
 - `Send`   — safe to move to a worker thread (use `Arc`, never `Rc`)
@@ -90,16 +97,14 @@ An `mpsc` channel has two ends: a `Sender` (jobs go **in**) and a `Receiver` (jo
      (producer)                               (consumer)
 ```
 
-1. **Submit.** `execute` boxes the closure into a `Job` and calls `sender.send(job)`.
-   On an unbounded channel, `send` **never blocks** — it drops the job in the queue and
-   returns.
-2. **Dispatch.** Each worker loops: it **locks** the shared receiver, calls `recv()` to
-   take **one** job, then the lock **releases** (the `MutexGuard` drops at the `;`).
-3. **Execute.** The worker runs `job()` **without holding the lock**, so other workers
-   can grab the next job meanwhile → **real parallelism**.
-4. **Wait.** When the queue is empty, `recv()` **parks the thread** (sleeps, 0% CPU).
-   A new `send` **wakes** a sleeping worker. This is a *blocking-wait*, not a busy-wait —
-   idle workers cost nothing.
+1. **Submit.** `execute` wraps the closure in a `Task { id, job }` and calls
+   `sender.send(task)`. On an unbounded channel, `send` **never blocks**.
+2. **Dispatch.** Each worker loops: **lock** the shared receiver, `recv()` **one** task,
+   then the lock **releases** (the `MutexGuard` drops at the `;`).
+3. **Execute.** The worker runs `job()` **without the lock**, so other workers grab the
+   next task meanwhile → **real parallelism**.
+4. **Wait.** When the queue is empty, `recv()` **parks the thread** (sleeps, 0% CPU); a
+   new `send` **wakes** a sleeping worker. A *blocking-wait*, not a busy-wait.
 
 ### Why the single receiver is shared (`Arc<Mutex<Receiver>>`)
 
@@ -121,6 +126,53 @@ serialize execution (only one worker ever runs). Lock → take **one** → unloc
 
 ---
 
+## Graceful shutdown
+ 
+Dropping the pool **waits for all queued and in-flight jobs to finish**, then exits
+cleanly — no lost work, no `sleep` hacks, no panics.
+ 
+```rust
+impl Drop for ThreadPool {
+    fn drop(&mut self) {
+        drop(self.sender.take());              // 1. close the channel
+        for worker in &mut self.workers {
+            if let Some(thread) = worker.thread.take() {
+                thread.join().unwrap();        // 2. wait for the worker to finish
+            }
+        }
+    }
+}
+```
+
+The mechanics:
+- **Close the channel first, then join.** Dropping the sender makes `recv()` drain the
+  remaining queued tasks (they are *not* discarded), then return `Err`, which breaks the
+  worker loop. If you joined *before* closing, workers would block on `recv()` forever →
+  deadlock.
+- **`Option<T>` + `.take()`** on both `sender` and `thread`. `Drop::drop(&mut self)` only
+  *borrows* `self`, and you can't move a field out of a borrow. `.take()` swaps the value
+  out for `None` and hands you the owned value — the only way to consume a field
+  (`join` consumes the handle; the sender must be dropped) from `&mut self`.
+- **`join()`** blocks until each worker's thread finishes — this is how the pool "waits"
+  (unlike `textstat`, which waited via a blocking `rx.into_iter().collect()`).
+
+
+### Job tracing
+ 
+Each job is tagged with an id (`Task { id, job }`) so a single atomic log line can report
+**which worker ran which job** — the same correlation-ID idea used in distributed
+tracing:
+```
+worker 2 ran job 0
+worker 0 ran job 1
+worker 3 ran job 2
+...
+```
+(Work distribution is intentionally uneven — whichever worker wins the lock grabs the
+next task. The pool guarantees every job runs exactly once, not even distribution.)
+ 
+---
+
 ## Usage
 
 ```rust
@@ -129,9 +181,9 @@ use threadpool::ThreadPool;
 fn main() {
     let pool = ThreadPool::new(4);
     for i in 0..8 {
-        pool.execute(move || println!("job {i} ran"));
+        pool.execute(i, move || println!("job {i} ran"));
     }
-    std::thread::sleep(std::time::Duration::from_secs(1)); // Layer-1 hack (see roadmap)
+    // no sleep needed — pool drops here and joins all workers
 }
 ```
 
@@ -151,16 +203,17 @@ Output order varies every run — that interleaving **is** the parallelism.
 | Layer | Feature | Status |
 |------:|---------|--------|
 | **1** | Core pool: `new`, `execute`, worker receive-loop | ✅ **Done** |
-| **2** | Graceful shutdown: `Drop` + `join`, `Option<JoinHandle>` + `.take()`, break loop on `recv` `Err` | ⬜ Planned |
-| **3** | Bounded queue / backpressure via `sync_channel` | ⬜ Planned |
+| **2** | Graceful shutdown (`Drop` + `join`, `Option` + `take`), clean loop exit, `Task` job tracing | ✅ **Done** |
+| **3** | Robustness (`catch_unwind` around jobs) + backpressure (`sync_channel`) | ⬜ Planned |
 | **4** | Swap `std::mpsc` → `crossbeam-channel` (clonable receiver, drop the `Mutex`, `select!`) | ⬜ Planned |
 
-### Known limitations (end of Layer 1)
-- **No graceful shutdown** — the `sleep` hack is needed; `recv().unwrap()` panics on drop. *(Layer 2)*
-- **Dispatch serialized through a `Mutex`** — `std::mpsc` single-consumer. *(Layer 4)*
-- **Unbounded queue** — no backpressure. *(Layer 3)*
-- **A panicking job kills its worker thread.** Not yet handled.
-- Fields `workers` / `id` are write-only until Layer 2's `Drop` reads them.
+### Known limitations (end of Layer 2)
+- **A panicking job permanently kills its worker** (pool shrinks, no respawn). The lock
+  timing keeps it from poisoning the mutex, so the *other* workers survive. *(Layer 3: `catch_unwind`.)*
+- **`join().unwrap()` in `Drop`** panics if a worker panicked — risky inside a drop.
+- **Dispatch serialized through a `Mutex`** — `std::mpsc` single-consumer. *(Layer 4.)*
+- **Unbounded queue** — no backpressure. *(Layer 3.)*
+- `execute` requires the caller to pass a `job_id` (could auto-assign with `AtomicUsize`).
 
 ---
 
