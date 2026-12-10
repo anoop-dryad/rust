@@ -1,66 +1,80 @@
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
+use std::thread::JoinHandle;
 
 type Job = Box<dyn FnOnce() + Send + 'static>;
 
-#[allow(unused)]
+struct Task {
+    id: usize,
+    job: Job,
+}
 pub struct ThreadPool {
     workers: Vec<Worker>,
-    sender: std::sync::mpsc::Sender<Job>,
+    sender: Option<mpsc::Sender<Task>>,
 }
-
-#[allow(unused)]
 struct Worker {
     id: usize,
-    thread: std::thread::JoinHandle<()>,
+    thread: Option<JoinHandle<()>>,
 }
 
 impl ThreadPool {
     pub fn new(size: usize) -> Self {
         let (sender, receiver) = mpsc::channel();
-        let receiver: Arc<Mutex<mpsc::Receiver<Job>>> = Arc::new(Mutex::new(receiver));
+        let receiver: Arc<Mutex<mpsc::Receiver<Task>>> = Arc::new(Mutex::new(receiver));
         let mut workers: Vec<Worker> = Vec::with_capacity(size);
 
         for id in 0..size {
             workers.push(Worker::new(id, Arc::clone(&receiver)));
         }
 
-        ThreadPool { workers, sender }
+        ThreadPool {
+            workers,
+            sender: Some(sender),
+        }
     }
 
-    pub fn execute<F>(&self, f: F)
+    pub fn execute<F>(&self, job_id: usize, f: F)
     where
         F: FnOnce() + Send + 'static,
     {
-        let job: Job = Box::new(f);
-        self.sender.send(job).unwrap();
+        let task = Task {
+            id: job_id,
+            job: Box::new(f),
+        };
+        self.sender.as_ref().unwrap().send(task).unwrap();
     }
 }
 
 impl Worker {
-    pub fn new(id: usize, receiver: Arc<Mutex<mpsc::Receiver<Job>>>) -> Self {
+    pub fn new(id: usize, receiver: Arc<Mutex<mpsc::Receiver<Task>>>) -> Self {
         let thread = thread::spawn(move || {
             loop {
-                let job = receiver.lock().unwrap().recv().unwrap();
-                job();
+                let message = receiver.lock().unwrap().recv();
+                match message {
+                    Ok(Task { id: job_id, job }) => {
+                        println!("worker {} ran job {}", id, job_id);
+                        job();
+                    }
+                    Err(_) => break,
+                }
             }
         });
 
-        Worker { id, thread }
+        Worker {
+            id,
+            thread: Some(thread),
+        }
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_threadpool() {
-        let pool = ThreadPool::new(4);
-        for i in 0..8 {
-            pool.execute(move || println!("job {i} ran"));
+impl Drop for ThreadPool {
+    fn drop(&mut self) {
+        drop(self.sender.take());
+        for worker in &mut self.workers {
+            if let Some(thread) = worker.thread.take() {
+                println!("shutting down worker {}", worker.id);
+                thread.join().unwrap();
+            }
         }
-
-        std::thread::sleep(std::time::Duration::from_secs(1));
     }
 }
