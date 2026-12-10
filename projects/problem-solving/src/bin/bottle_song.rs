@@ -1,3 +1,18 @@
+/*
+Recite the lyrics to that popular children's repetitive song: Ten Green Bottles.
+Note that not all verses are identical.
+
+Ten green bottles hanging on the wall,
+Ten green bottles hanging on the wall,
+And if one green bottle should accidentally fall,
+There'll be nine green bottles hanging on the wall.
+
+Nine green bottles hanging on the wall,
+Nine green bottles hanging on the wall,
+And if one green bottle should accidentally fall,
+There'll be eight green bottles hanging on the wall.
+*/
+
 fn main() {
     println!("{}", recite(2, 2));
 }
