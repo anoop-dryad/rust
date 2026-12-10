@@ -21,7 +21,7 @@ Equivalents the reader may already know:
 
 ## Decisions
 
-### 1. This is a **library crate**, not a service or product binary
+### 1. A **library crate**, not a service or product binary
 
 **Decision:** Build as a `--lib` crate exposing a `ThreadPool` type. A demo lives in `src/bin/demo.rs` (or `examples/`) for manual runs.
 
@@ -203,21 +203,88 @@ Counts and indices are conventionally `usize` (matches `.len()`, `Vec` indexing,
 
 ---
 
-## Consequences / Known limitations (end of Layer 1)
+### 14. Graceful shutdown via `impl Drop for ThreadPool`
+ 
+When the pool is dropped, it must **wait for in-flight and queued work to finish**, then let the workers exit cleanly — not detach them mid-job. `Drop` does two things, **in this order**:
+```rust
+impl Drop for ThreadPool {
+    fn drop(&mut self) {
+        drop(self.sender.take());              // 1. close the channel
+        for worker in &mut self.workers {
+            if let Some(thread) = worker.thread.take() {
+                println!("shutting down worker {}", worker.id);
+                thread.join().unwrap();        // 2. wait for the worker to finish
+            }
+        }
+    }
+}
+```
+`join()` blocks until a worker thread's closure returns. Closing the channel makes `recv()` **drain the remaining queued jobs** (they are *not* discarded), then return `Err`, which breaks the loop. So shutdown is graceful: no submitted job is lost. Unlike `textstat` — which got "wait for completion" for free from the blocking `rx.into_iter().collect()` — this pool has no blocking receiver on the main side, so it must **explicitly `join`** to wait.
+ 
+### 15. `Option<T>` + `.take()` for both `thread` and `sender`
+ 
+Both the handle and the sender must be **moved/consumed** during shutdown (`join(self)` consumes the handle; the sender must be dropped to close the channel). But `Drop::drop(&mut self)` only *borrows* — and **you cannot move a field out of a `&mut` borrow** (`E0507`): it would leave a hole, and `Drop` always receives `&mut self` (never `self` by value) because Rust still drops the remaining fields afterward.
+ 
+`Option` + `.take()` is the escape hatch: `.take()` swaps the value out for `None` (a valid placeholder) and returns the owned value — needing only `&mut self`, never creating a hole. So:
+```rust
+sender: Option<mpsc::Sender<Task>>,   // was Sender<Task>
+thread: Option<JoinHandle<()>>,       // was JoinHandle<()>
+```
+Stored as `Some(...)` in the constructors; `execute` reads it with `self.sender.as_ref().unwrap()` (`.as_ref()` turns `&Option<T>` → `Option<&T>` so we *borrow* the sender rather than move it out).
+ 
+This is the general idiom for "I need to own a field while I only have `&mut self`."
+ 
+### 16. In `Drop`, close the channel **before** joining
+ 
+Order is load-bearing. If you join first while the sender still exists, the channel stays open → workers block on `recv()` forever → `join` deadlocks. Drop the sender first so `recv()` returns `Err` and the loops break; *then* join. (The sender would auto-drop eventually, but only *after* `Drop::drop` returns — too late; it must be dropped *during* drop, hence `take()`.)
+ 
+### 17. The worker loop handles `recv()`'s `Err` — the one *expected* failure gets a `match`, not `.unwrap()`
+ 
+```rust
+let message = receiver.lock().unwrap().recv();
+match message {
+    Ok(Task { id: job_id, job }) => { println!("worker {id} ran job {job_id}"); job(); }
+    Err(_) => break,                 // channel closed → shutdown signal
+}
+```
+Channel-closed is a **normal, expected** event, so it's handled (break), not unwrapped. This is the `unwrap` philosophy in practice (Decision 20).
+ 
+### 18. A `Task` message struct (`id` + `job`) for job tracing
+ 
+Two `println!`s on different threads (worker-side + job-side) interleave, so you can't tell *which worker ran which job*. Fix: put the whole log in **one** atomic `println!` (a single `println!` call locks stdout, so one line never splits). For that, the worker needs the job's identity → tag each job with an id and carry it through the channel:
+```rust
+type Job = Box<dyn FnOnce() + Send + 'static>;
+struct Task { id: usize, job: Job }        // the channel now carries Task, not Job
+```
+`execute(job_id, f)` builds a `Task`; the worker destructures `Ok(Task { id: job_id, job })` and prints one atomic `worker {id} ran job {job_id}` line. This is the same **correlation-ID** pattern used in distributed tracing (a request/trace id threaded through logs). A **struct** was chosen over a `(usize, Job)` tuple for readability (`task.id`/`task.job`) and room to grow (priority, submit-time). Destructuring in the match pattern (`Ok(Task { id: job_id, job })`) binds `job` as a local so `job()` calls cleanly — avoiding the `task.job()` gotcha (Rust parses that as a method call; you'd otherwise need `(task.job)()`).
+ 
+### 19. Panic isolation falls out of the lock timing (Decision 7)
+ 
+A panicking `job()` unwinds **only that worker's thread** (thread-local; it does not crash the program). That worker **dies** — its `JoinHandle` now refers to a dead thread, and the pool silently drops to N−1 workers. Crucially, because the lock is **released before `job()` runs** (Decision 7), a panicking job is **not holding the mutex**, so it does **not poison** it → the other workers keep running. Had the lock been held during `job()` (the `while let` bug), one panic would poison the mutex and every other worker's `lock().unwrap()` would panic → the whole pool would cascade-fail. A handled error (a returned `Result::Err`) does **not** kill the worker — only a panic does.
+ 
+### 20. `unwrap` vs `expect` vs `match` — the policy
+ 
+- **Recoverable/expected failure** (I/O, parse, network, channel-closed-on-shutdown) → **handle it** (`match`/`?`). Done for `recv()` (Decision 17).
+- **Broken invariant** (can only fail if our own code has a bug) → **`unwrap`/`expect`** and crash. The remaining unwraps are all this kind: `lock().unwrap()` (fails only on a poisoned mutex = another worker already panicked), `sender.as_ref().unwrap()` (sender is only `None` during `Drop`, when `execute` isn't called), `send().unwrap()` (can't fail while workers hold the receiver). Polish step: replace these with `.expect("why this can't fail")` so a surprise panic names the broken invariant.
+ 
+---
 
-1. **No graceful shutdown.** The `sleep` hack is required in demos/tests; `recv().unwrap()` panics on drop. → Layer 2 (`Drop` + `join`).
-2. **Dispatch serialized through a `Mutex`.** `std::mpsc` single-consumer forces `Arc<Mutex<Receiver>>`; dispatch (not execution) goes through the lock. → Layer 4 (`crossbeam-channel`, lock-free MPMC, plus `select`).
-3. **Unbounded queue.** No backpressure; a fast producer can grow the queue without limit. → Layer 3 (`sync_channel` / bounded).
-4. **Panic in a job kills its worker thread** (the closure panics → the worker thread unwinds and exits). Not yet handled.
-5. **Fields `workers` / `id` are write-only** until Layer 2 gives them readers.
+## Consequences / Known limitations (end of Layer 2)
+
+1. **The `sleep` hack is gone** — dropping the pool now blocks until all jobs finish, so demos/tests are deterministic (`drop(pool)` then assert; no flakiness).
+2. **`join().unwrap()` in `Drop` is a footgun** — if a worker panicked, `join` returns `Err` and this panics *inside* `Drop`; a panic during unwinding can abort the process. Production logs it instead.
+3. **A panicking job permanently kills its worker** — the pool shrinks and does not respawn. `std::panic::catch_unwind` around `job()` (so the worker survives and continues) is the Layer 3 robustness step.
+4. **Dispatch is serialized through a `Mutex`** (`std::mpsc` single-consumer). → Layer 4 (`crossbeam-channel`).
+5. **Unbounded queue** — no backpressure. → Layer 3 (`sync_channel`).
+6. **`execute` requires the caller to supply a `job_id`** — could auto-assign with an `AtomicUsize` counter instead.
 
 ---
 
 ## Roadmap
 
-- **Layer 1 ✅** — core pool: `new`, `execute`, worker loop (this ADR).
-- **Layer 2** — graceful shutdown: `Drop for ThreadPool` + `Option<JoinHandle>` + `.take()` + `join`; break the worker loop on `recv` `Err`. Removes the `sleep` hack; makes tests deterministic (`drop(pool)` waits for all jobs).
-- **Layer 3** — bounded queue / backpressure via `sync_channel`.
+- **Layer 1 ✅** — core pool: `new`, `execute`, worker loop.
+- **Layer 2 ✅** — graceful shutdown (`Drop` + `join`, `Option` + `take`, close-before-join), clean loop exit on `recv` `Err`, and `Task`-based job tracing.
+- **Layer 3** — robustness + backpressure: `catch_unwind` around jobs; bounded queue via `sync_channel`.
 - **Layer 4** — swap `std::mpsc` for `crossbeam-channel` (clonable receiver → drop the `Mutex`; `select!`).
 
 ---
