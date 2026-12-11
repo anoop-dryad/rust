@@ -10,7 +10,7 @@ struct Task {
 }
 pub struct ThreadPool {
     workers: Vec<Worker>,
-    sender: Option<mpsc::Sender<Task>>,
+    sender: Option<mpsc::SyncSender<Task>>,
 }
 struct Worker {
     id: usize,
@@ -19,7 +19,11 @@ struct Worker {
 
 impl ThreadPool {
     pub fn new(size: usize) -> Self {
-        let (sender, receiver) = mpsc::channel();
+        Self::with_bound(size, size * 2) //defaulted to double the no:of workers
+    }
+
+    pub fn with_bound(size: usize, bound: usize) -> Self {
+        let (sender, receiver) = mpsc::sync_channel(bound);
         let receiver: Arc<Mutex<mpsc::Receiver<Task>>> = Arc::new(Mutex::new(receiver));
         let mut workers: Vec<Worker> = Vec::with_capacity(size);
 
