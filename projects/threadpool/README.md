@@ -173,6 +173,53 @@ next task. The pool guarantees every job runs exactly once, not even distributio
  
 ---
 
+## Robustness & backpressure
+ 
+### Panic isolation (`catch_unwind`)
+ 
+A panicking job **no longer kills its worker**. Each job is run inside
+`std::panic::catch_unwind`, so a panic is caught, logged, and the worker continues to the
+next job:
+```rust
+let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(job));
+match result {
+    Ok(())  => println!("worker {id} completed job {job_id}"),
+    Err(_)  => eprintln!("worker {id}: job {job_id} panicked — continuing"),
+}
+```
+One bad job is isolated — the other jobs and workers are unaffected, and the pool still
+shuts down cleanly. `AssertUnwindSafe` is needed because a `Box<dyn FnOnce()>` isn't
+automatically `UnwindSafe`; it's sound here because the mutex is already released before
+`job()` runs, so a panic can't leave the pool inconsistent. (Only works under the default
+`panic = "unwind"`; the default panic hook still prints the panic message to stderr.)
+ 
+### Bounded queue / backpressure (`sync_channel`)
+ 
+The channel is **bounded**, so a fast producer can't grow the queue without limit:
+```rust
+let pool = ThreadPool::new(4);            // default bound
+let pool = ThreadPool::with_bound(4, 2);  // 4 workers, shared buffer of 2
+```
+With a bounded channel (`mpsc::sync_channel(bound)` → a `SyncSender`), `execute`'s `send`
+**blocks** when the buffer is full until a worker frees a slot — that blocking *is*
+backpressure, pacing the producer to the workers. So `execute` is **no longer
+fire-and-forget**: a saturated pool slows down whoever submits to it.
+ 
+- `bound` is a count of **messages** in the **one shared queue** (not per worker) —
+  `bound = 2` means at most 2 jobs may sit queued across the whole pool. With `size`
+  workers + `bound` buffer, the producer can submit `size + bound` jobs before `send`
+  blocks.
+- It's the same queue-depth knob as SQS in-flight limits. There's no formula — start at
+  `bound = size` for a CPU-bound pool, cap at `memory_budget / task_size` for large
+  tasks, then measure and tune.
+- Two constructors because **Rust has no default function arguments**: `new(size)` uses a
+  default bound, `with_bound(size, bound)` sets it explicitly — mirroring `Vec::new` /
+  `Vec::with_capacity`.
+- Alternative strategy: `SyncSender::try_send` returns an error immediately when full
+  (**reject / shed load**) instead of blocking (**wait for room**). The pool uses `send`.
+ 
+---
+
 ## Usage
 
 ```rust
@@ -204,8 +251,10 @@ Output order varies every run — that interleaving **is** the parallelism.
 |------:|---------|--------|
 | **1** | Core pool: `new`, `execute`, worker receive-loop | ✅ **Done** |
 | **2** | Graceful shutdown (`Drop` + `join`, `Option` + `take`), clean loop exit, `Task` job tracing | ✅ **Done** |
-| **3** | Robustness (`catch_unwind` around jobs) + backpressure (`sync_channel`) | ⬜ Planned |
+| **3** | Robustness (`catch_unwind` around jobs) + backpressure (`sync_channel`) | ✅ **Done** |
 | **4** | Swap `std::mpsc` → `crossbeam-channel` (clonable receiver, drop the `Mutex`, `select!`) | ⬜ Planned |
+
+---
 
 ### Known limitations (end of Layer 2)
 - **A panicking job permanently kills its worker** (pool shrinks, no respawn). The lock
