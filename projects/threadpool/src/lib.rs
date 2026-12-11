@@ -52,8 +52,11 @@ impl Worker {
                 let message = receiver.lock().unwrap().recv();
                 match message {
                     Ok(Task { id: job_id, job }) => {
-                        println!("worker {} ran job {}", id, job_id);
-                        job();
+                        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(job));
+                        match result {
+                            Ok(()) => println!("worker {id} ran job {job_id}"),
+                            Err(_) => eprintln!("worker {id}: job {job_id} panicked — continuing"),
+                        }
                     }
                     Err(_) => break,
                 }
