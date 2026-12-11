@@ -1,4 +1,4 @@
-use std::sync::{Arc, Mutex, mpsc};
+use crossbeam_channel::{Receiver, Sender, bounded};
 use std::thread;
 use std::thread::JoinHandle;
 
@@ -10,7 +10,7 @@ struct Task {
 }
 pub struct ThreadPool {
     workers: Vec<Worker>,
-    sender: Option<mpsc::SyncSender<Task>>,
+    sender: Option<Sender<Task>>,
 }
 struct Worker {
     id: usize,
@@ -23,12 +23,11 @@ impl ThreadPool {
     }
 
     pub fn with_bound(size: usize, bound: usize) -> Self {
-        let (sender, receiver) = mpsc::sync_channel(bound);
-        let receiver: Arc<Mutex<mpsc::Receiver<Task>>> = Arc::new(Mutex::new(receiver));
+        let (sender, receiver) = bounded(bound);
         let mut workers: Vec<Worker> = Vec::with_capacity(size);
 
         for id in 0..size {
-            workers.push(Worker::new(id, Arc::clone(&receiver)));
+            workers.push(Worker::new(id, receiver.clone()));
         }
 
         ThreadPool {
@@ -50,19 +49,13 @@ impl ThreadPool {
 }
 
 impl Worker {
-    pub fn new(id: usize, receiver: Arc<Mutex<mpsc::Receiver<Task>>>) -> Self {
+    pub fn new(id: usize, receiver: Receiver<Task>) -> Self {
         let thread = thread::spawn(move || {
-            loop {
-                let message = receiver.lock().unwrap().recv();
-                match message {
-                    Ok(Task { id: job_id, job }) => {
-                        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(job));
-                        match result {
-                            Ok(()) => println!("worker {id} ran job {job_id}"),
-                            Err(_) => eprintln!("worker {id}: job {job_id} panicked — continuing"),
-                        }
-                    }
-                    Err(_) => break,
+            while let Ok(Task { id: job_id, job }) = receiver.recv() {
+                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(job));
+                match result {
+                    Ok(()) => println!("worker {id} ran job {job_id}"),
+                    Err(_) => eprintln!("worker {id}: job {job_id} panicked — continuing"),
                 }
             }
         });
