@@ -1,6 +1,7 @@
-use crossbeam_channel::{Receiver, Sender, bounded};
+use crossbeam_channel::{Receiver, Sender, after, bounded, select};
 use std::thread;
 use std::thread::JoinHandle;
+use std::time::Duration;
 
 type Job = Box<dyn FnOnce() + Send + 'static>;
 
@@ -51,11 +52,22 @@ impl ThreadPool {
 impl Worker {
     pub fn new(id: usize, receiver: Receiver<Task>) -> Self {
         let thread = thread::spawn(move || {
-            while let Ok(Task { id: job_id, job }) = receiver.recv() {
-                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(job));
-                match result {
-                    Ok(()) => println!("worker {id} ran job {job_id}"),
-                    Err(_) => eprintln!("worker {id}: job {job_id} panicked — continuing"),
+            loop {
+                select! {
+                    recv(receiver) -> msg => match msg{
+                        Ok(Task { id: job_id, job })=> {
+                            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(job));
+                            match result {
+                                Ok(()) => println!("worker {id} ran job {job_id}"),
+                                Err(_) => eprintln!("worker {id}: job {job_id} panicked — continuing"),
+                            }
+                        }
+                        Err(_)=> break,
+                    },
+                    recv(after(Duration::from_secs(2)))->_=>{
+                        println!("worker {id}: idle 2s, still waiting");
+                        // NO break — a fixed pool keeps the worker alive
+                    }
                 }
             }
         });
