@@ -269,6 +269,64 @@ A panicking `job()` unwinds **only that worker's thread** (thread-local; it does
  
 ---
 
+## Layer 3 — robustness + backpressure
+ 
+### 21. Robustness: `catch_unwind` so a panicking job doesn't kill its worker
+ 
+Decision 19 noted that a panicking `job()` kills its worker (the thread dies; the pool silently shrinks to N−1). Layer 3 wraps the job call in `std::panic::catch_unwind` so the worker **catches** the panic, logs it, and continues to the next job:
+```rust
+Ok(Task { id: job_id, job }) => {
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(job));
+    match result {
+        Ok(())  => println!("worker {id} completed job {job_id}"),
+        Err(_)  => eprintln!("worker {id}: job {job_id} panicked — continuing"),
+    }
+}
+```
+`catch_unwind` turns a panic into `Result<T, Box<dyn Any + Send>>` — the unwind stops *at the catch point* instead of tearing down the thread, so the worker's `loop` survives to the next job.
+ 
+**Why `AssertUnwindSafe`:** `catch_unwind` requires its closure to be `UnwindSafe`, and a `Box<dyn FnOnce()>` is not automatically `UnwindSafe` (it could capture `&mut` state). `AssertUnwindSafe(job)` asserts it's fine — which it is here, because after a job panics we read no state the half-finished job could have corrupted: the mutex was already released before `job()` ran (Decision 7/19), so the pool's invariants are intact. We just log and move on.
+ 
+**Caveat:** this only works under `panic = "unwind"` (the default). With `panic = "abort"` any panic aborts the whole process and `catch_unwind` can't help.
+ 
+**Side benefit:** the worker no longer dies on a job panic, so `join().unwrap()` in `Drop` no longer hits an `Err` from a caught job panic — this tames the Layer 2 footgun (limitation #2 below).
+ 
+**Note:** the default panic hook still prints `thread '...' panicked at ...` to stderr (it runs *before* the unwind); `catch_unwind` does not suppress it. Silence/customize with `std::panic::set_hook` if desired.
+ 
+**Proof (timing-independent):** a `ThreadPool::new(1)` pool where the *first* job panics and later jobs still run proves the single worker survived — a multi-worker test is muddied by scheduling (another worker may grab the later jobs).
+ 
+### 22. Default parameter values via two constructors (`new` / `with_bound`)
+ 
+**Rust has no default function arguments** (unlike Python's `def new(size, bound=4)`). The idiomatic way to offer a default is **two constructors**, mirroring `Vec::new()` / `Vec::with_capacity(n)`:
+```rust
+pub fn new(size: usize) -> Self { Self::with_bound(size, size) }   // default bound = size
+pub fn with_bound(size: usize, bound: usize) -> Self { /* sync_channel(bound) ... */ }
+```
+`new(size)` keeps the common case simple; `with_bound(size, bound)` exposes the tuning knob. (The alternative — an `Option<usize>` parameter with `buf_size.unwrap_or(default)` — works too, but makes callers pass `None` for "default"; two constructors read cleaner and match std convention. Note `unwrap_or` lives on `Option`, so that form requires the parameter be `Option<usize>`, not a bare `usize`.)
+ 
+### 23. Backpressure: bounded queue via `sync_channel`
+ 
+The Layer 1/2 channel was `mpsc::channel()` — **unbounded** — so a fast producer can pile up an unlimited queue and blow memory, with nothing telling it to slow down. Layer 3 switches to a **bounded** channel:
+```rust
+let (sender, receiver) = mpsc::sync_channel(bound);   // was mpsc::channel()
+sender: Option<mpsc::SyncSender<Task>>,               // Sender → SyncSender
+```
+`sync_channel(bound)` returns a **`SyncSender`** whose `send` **blocks** when the buffer is full, until a worker `recv`s and frees a slot. That blocking *is* backpressure — the producer is paced to the workers. The **receiver side is unchanged** (`Receiver<Task>`, same `Arc<Mutex<_>>`, same worker loop).
+ 
+**The buffer is the one shared queue, not per-worker.** `bound` is the total depth of the single channel all workers pull from — `bound = 3` means at most 3 jobs may sit queued across the whole pool. With `size` workers + `bound` buffer, the producer can submit `size + bound` jobs (that many executing + queued) before `send` blocks.
+ 
+**Behavior shift:** `execute` is **no longer fire-and-forget** — when the pool is saturated, `execute` *waits*. A slow pool now slows whoever submits to it; that's the point.
+ 
+**Choosing `bound`:** it's a count of **messages**, not bytes. There's no formula — start at `size` (≈ one queued per worker) for a CPU-bound pool, cap at `memory_budget / task_size` when tasks are large, then measure (worker idle time, latency, memory) and tune. Same discipline as tuning SQS in-flight limits / autoscaling consumers on queue depth.
+ 
+**Proof:** with `with_bound(2, 2)` and 500 ms jobs, the producer submits `2 + 2 = 4` jobs instantly, then `execute` stalls ~500 ms per cycle (paced to the 2 workers draining 500 ms jobs). Visible in submit timestamps.
+ 
+### 24. Backpressure strategy: block (`send`) vs. reject (`try_send`)
+ 
+`SyncSender::send` **blocks** when full — the chosen policy (pace the producer, apply full backpressure). The alternative, `SyncSender::try_send`, returns `Err(TrySendError::Full(..))` **immediately** when full — the "**reject / shed load**" policy (e.g. return a 503 to the caller instead of waiting). Block = wait for room; reject = fail fast. The pool uses `send`; `try_send` is noted for a future load-shedding variant.
+ 
+---
+
 ## Consequences / Known limitations (end of Layer 2)
 
 1. **The `sleep` hack is gone** — dropping the pool now blocks until all jobs finish, so demos/tests are deterministic (`drop(pool)` then assert; no flakiness).
@@ -284,7 +342,7 @@ A panicking `job()` unwinds **only that worker's thread** (thread-local; it does
 
 - **Layer 1 ✅** — core pool: `new`, `execute`, worker loop.
 - **Layer 2 ✅** — graceful shutdown (`Drop` + `join`, `Option` + `take`, close-before-join), clean loop exit on `recv` `Err`, and `Task`-based job tracing.
-- **Layer 3** — robustness + backpressure: `catch_unwind` around jobs; bounded queue via `sync_channel`.
+- **Layer 3 ✅** — robustness (`catch_unwind` around jobs) + backpressure (bounded `sync_channel`, `new`/`with_bound` constructors, block-vs-`try_send`).
 - **Layer 4** — swap `std::mpsc` for `crossbeam-channel` (clonable receiver → drop the `Mutex`; `select!`).
 
 ---
