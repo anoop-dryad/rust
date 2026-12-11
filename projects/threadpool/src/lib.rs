@@ -50,7 +50,7 @@ impl ThreadPool {
 }
 
 impl Worker {
-    pub fn new(id: usize, receiver: Receiver<Task>) -> Self {
+    fn new(id: usize, receiver: Receiver<Task>) -> Self {
         let thread = thread::spawn(move || {
             loop {
                 select! {

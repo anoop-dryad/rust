@@ -1,10 +1,12 @@
 # threadpool
 
-A small, reusable **thread pool** built on `std::sync::mpsc` — a fixed set of worker
-threads that pull jobs off a shared queue and run them in parallel.
+A small, reusable **thread pool** in Rust — a fixed set of worker threads that pull jobs
+off a shared queue and run them in parallel, with **graceful shutdown**, **panic
+isolation**, **backpressure**, and an **idle timer**. Built on **`crossbeam-channel`**
+(lock-free MPMC).
 
-Built as a learning project to go deep on channels, and as a backend primitive that
-fixes the "one thread per task" problem (e.g. `textstat`'s `run_dir`, which spawns a
+A learning project to go deep on channels and thread coordination, and a backend primitive
+that fixes the "one thread per task" problem (e.g. `textstat`'s `run_dir`, which spawns a
 thread per file).
 
 ```rust
@@ -14,7 +16,10 @@ for i in 0..8 {
 }
 // pool drops at end of scope → waits for all jobs → clean shutdown
 ```
- 
+
+> This README describes the **final design** (after Layer 4). The pool was built in four
+> layers; earlier ones used `std::mpsc` + `Arc<Mutex<Receiver>>`, which Layer 4 replaced
+> with `crossbeam-channel`. The full layer-by-layer reasoning is in [`ADR.md`](./ADR.md).
 
 ---
 
@@ -35,37 +40,30 @@ or K8s replica pods pulling from SQS — this is that primitive, in Rust.
 ## Architecture
 
 ```
-                             ┌───────────────────────────────────────────┐
-                             │                ThreadPool                 │
-                             │                                           │
-  caller──execute(id, job)──►│         sender: Sender<Task>              │
-                             │         workers: Vec<Worker>              │
-                             └───────────────────────────────────────────┘
-                                                  │
-                                                  │send (Task)
-                                                  ▼
-                                   ┌──────────────────────────────┐
-                                   │   mpsc channel  (job queue)  │
-                                   └───────────────┬──────────────┘
-                                                   │
-                                        Arc<Mutex<Receiver<Task>>>   (ONE receiver,
-                                                   │                 SHARED by all workers)
-                 ┌─────────────────────────────────┼─────────────────────────────────┐
-                 ▼                                 ▼                                 ▼
-          ┌─────────────┐                    ┌─────────────┐                    ┌─────────────┐
-          │  Worker 0   │                    │  Worker 1   │                    │  Worker N-1 │
-          │  (thread)   │                    │  (thread)   │                    │   (thread)  │
-          │             │                    │             │                    │             │
-          │  loop {     │                    │  loop {     │                    │  loop {     │
-          │   lock      │                    │   lock      │                    │   lock      │
-          │   recv()    │                    │   recv()    │                    │   recv()    │
-          │   unlock    │                    │   unlock    │                    │   unlock    │
-          │   job()     │                    │   job()     │                    │   job()     │
-          │  }          │                    │  }          │                    │  }          │
-          └─────────────┘                    └─────────────┘                    └─────────────┘
+  caller ──execute(id, job)──►  ThreadPool { sender, workers }
+                                       │ send(Task)
+                                       ▼
+                        ┌──────────────────────────────────┐
+                        │  crossbeam channel                │
+                        │  (bounded, MPMC job queue)        │
+                        └─────────────────┬────────────────┘
+                                          │  each worker holds its OWN Receiver clone
+          ┌───────────────────────────────┼───────────────────────────────┐
+          ▼                               ▼                               ▼
+    ┌─────────────┐                 ┌─────────────┐                 ┌─────────────┐
+    │  Worker 0   │                 │  Worker 1   │                 │  Worker N-1 │
+    │  (thread)   │                 │  (thread)   │                 │  (thread)   │
+    │  loop {     │                 │  loop {     │                 │  loop {     │
+    │   select! { │                 │   select! { │                 │   select! { │
+    │    recv ────┼── a Task        │    recv     │                 │    recv     │
+    │    timer    │                 │    timer    │                 │    timer    │
+    │   }         │                 │   }         │                 │   }         │
+    │   job()     │                 │   job()     │                 │   job()     │
+    │  }          │                 │  }          │                 │  }          │
+    └─────────────┘                 └─────────────┘                 └─────────────┘
 
-          Each worker:  lock → recv() ONE Task → unlock → run job() WITHOUT the lock
-          dispatch is serialized by the Mutex; execution runs in parallel
+   No Mutex — crossbeam's Receiver is clonable, so each worker recv()s directly.
+   Each Task is delivered to exactly ONE worker: dispatch is lock-free, execution parallel.
 ```
 
 **Two types:**
@@ -87,50 +85,50 @@ object so any closure fits in the queue.
 
 ---
 
-## How the mpsc channel works here
+## How the channel works
 
-An `mpsc` channel has two ends: a `Sender` (jobs go **in**) and a `Receiver` (jobs come
-**out**). `mpsc` = **multi-producer, single-consumer**.
+A channel has two ends: a `Sender` (jobs go **in**) and a `Receiver` (jobs come **out**).
+crossbeam's channel is **MPMC** — both ends clone freely.
 
 ```
-  execute(job) ──send──►  [ job queue ]  ──recv──►  worker runs job
-     (producer)                               (consumer)
+  execute(id, job) ──send──►  [ bounded job queue ]  ──recv──►  worker runs job
+     (producer)                                          (consumer)
 ```
 
 1. **Submit.** `execute` wraps the closure in a `Task { id, job }` and calls
-   `sender.send(task)`. On an unbounded channel, `send` **never blocks**.
-2. **Dispatch.** Each worker loops: **lock** the shared receiver, `recv()` **one** task,
-   then the lock **releases** (the `MutexGuard` drops at the `;`).
-3. **Execute.** The worker runs `job()` **without the lock**, so other workers grab the
-   next task meanwhile → **real parallelism**.
+   `sender.send(task)`. On the **bounded** channel, `send` **blocks** when the buffer is
+   full (backpressure — see below).
+2. **Dispatch.** Each worker holds its **own `Receiver` clone** and calls `recv()`
+   directly — **no lock**. crossbeam delivers each `Task` to **exactly one** worker.
+3. **Execute.** The worker runs `job()` (inside `catch_unwind` — see Panic isolation).
 4. **Wait.** When the queue is empty, `recv()` **parks the thread** (sleeps, 0% CPU); a
-   new `send` **wakes** a sleeping worker. A *blocking-wait*, not a busy-wait.
+   new `send` **wakes** a worker. A *blocking-wait*, not a busy-wait. Meanwhile the
+   worker's `select!` idle timer ticks (see Idle timer).
 
-### Why the single receiver is shared (`Arc<Mutex<Receiver>>`)
+### Why there's no `Mutex` (the std::mpsc → crossbeam evolution)
 
-`mpsc` gives you exactly **one** `Receiver`, and it is not `Clone` — but N workers all
-need to pull from the same queue. So:
-- **`Arc`** → shared *ownership* of the one receiver across threads,
-- **`Mutex`** → only one worker reads at a time (serializes `recv`).
+Earlier layers used `std::mpsc`, whose `Receiver` is **single-consumer** and **not
+`Clone`**. To let N workers share one queue, the receiver had to be wrapped in
+`Arc<Mutex<Receiver>>` — only one worker could `recv()` at a time, so **dispatch was
+serialized through a lock**.
 
-At any instant, only one worker is "on watch" (holding the lock, parked in `recv`); the
-rest are either running jobs or waiting for the lock. **Dispatch** is serialized through
-the lock (near-instant); **execution** is fully parallel. *(This `Mutex` is exactly what
-`crossbeam-channel` removes in Layer 4 — its receiver clones freely.)*
+`crossbeam-channel`'s `Receiver` is **`Clone` + `Send + Sync`**, so each worker holds its
+own clone and `recv()`s concurrently — the `Mutex` is **deleted**, and dispatch is
+lock-free. (A side effect: `while let Ok(..) = receiver.recv()` — which was a *trap* under
+the `Mutex` because it held the guard for the whole loop body — becomes valid once the lock
+is gone. The final loop uses `select!` instead, to also watch the idle timer.)
 
-### The loop vs. iterator detail
-
-A worker uses `loop { let job = …recv()…; job(); }` — **not** `while let` and **not**
-`for job in receiver`. Both of those hold the lock for the *whole* loop body, which would
-serialize execution (only one worker ever runs). Lock → take **one** → unlock → run.
+*(`std::sync::mpmc` would give the same clonable receiver with no external crate, but it's
+still nightly-only. std `mpsc` is crossbeam-backed since Rust 1.67, yet keeps a
+single-consumer API, so its receiver still isn't `Clone`.)*
 
 ---
 
 ## Graceful shutdown
- 
+
 Dropping the pool **waits for all queued and in-flight jobs to finish**, then exits
 cleanly — no lost work, no `sleep` hacks, no panics.
- 
+
 ```rust
 impl Drop for ThreadPool {
     fn drop(&mut self) {
@@ -156,9 +154,8 @@ The mechanics:
 - **`join()`** blocks until each worker's thread finishes — this is how the pool "waits"
   (unlike `textstat`, which waited via a blocking `rx.into_iter().collect()`).
 
-
 ### Job tracing
- 
+
 Each job is tagged with an id (`Task { id, job }`) so a single atomic log line can report
 **which worker ran which job** — the same correlation-ID idea used in distributed
 tracing:
@@ -168,16 +165,16 @@ worker 0 ran job 1
 worker 3 ran job 2
 ...
 ```
-(Work distribution is intentionally uneven — whichever worker wins the lock grabs the
-next task. The pool guarantees every job runs exactly once, not even distribution.)
- 
+(Work distribution is intentionally uneven — crossbeam hands each `Task` to whichever
+worker is ready. The pool guarantees every job runs exactly once, not even distribution.)
+
 ---
 
-## Robustness & backpressure
- 
+## Robustness, backpressure & idle timer
+
 ### Panic isolation (`catch_unwind`)
- 
-A panicking job **no longer kills its worker**. Each job is run inside
+
+A panicking job **does not kill its worker**. Each job runs inside
 `std::panic::catch_unwind`, so a panic is caught, logged, and the worker continues to the
 next job:
 ```rust
@@ -189,35 +186,53 @@ match result {
 ```
 One bad job is isolated — the other jobs and workers are unaffected, and the pool still
 shuts down cleanly. `AssertUnwindSafe` is needed because a `Box<dyn FnOnce()>` isn't
-automatically `UnwindSafe`; it's sound here because the mutex is already released before
-`job()` runs, so a panic can't leave the pool inconsistent. (Only works under the default
-`panic = "unwind"`; the default panic hook still prints the panic message to stderr.)
- 
-### Bounded queue / backpressure (`sync_channel`)
- 
+automatically `UnwindSafe`; it's sound here because a panic can't leave the pool
+inconsistent (no shared lock is held while a job runs). Only works under the default
+`panic = "unwind"`; the default panic hook still prints the panic message to stderr.
+
+### Bounded queue / backpressure
+
 The channel is **bounded**, so a fast producer can't grow the queue without limit:
 ```rust
-let pool = ThreadPool::new(4);            // default bound
+let pool = ThreadPool::new(4);            // default bound = 2 × workers
 let pool = ThreadPool::with_bound(4, 2);  // 4 workers, shared buffer of 2
 ```
-With a bounded channel (`mpsc::sync_channel(bound)` → a `SyncSender`), `execute`'s `send`
-**blocks** when the buffer is full until a worker frees a slot — that blocking *is*
-backpressure, pacing the producer to the workers. So `execute` is **no longer
-fire-and-forget**: a saturated pool slows down whoever submits to it.
- 
+On a bounded `crossbeam_channel::bounded(bound)`, `execute`'s `send` **blocks** when the
+buffer is full until a worker frees a slot — that blocking *is* backpressure, pacing the
+producer to the workers. So `execute` is **no longer fire-and-forget**: a saturated pool
+slows down whoever submits to it.
+
 - `bound` is a count of **messages** in the **one shared queue** (not per worker) —
   `bound = 2` means at most 2 jobs may sit queued across the whole pool. With `size`
   workers + `bound` buffer, the producer can submit `size + bound` jobs before `send`
   blocks.
 - It's the same queue-depth knob as SQS in-flight limits. There's no formula — start at
-  `bound = size` for a CPU-bound pool, cap at `memory_budget / task_size` for large
-  tasks, then measure and tune.
+  `bound = size` (or `2 × size`) for a CPU-bound pool, cap at `memory_budget / task_size`
+  for large tasks, then measure and tune.
 - Two constructors because **Rust has no default function arguments**: `new(size)` uses a
-  default bound, `with_bound(size, bound)` sets it explicitly — mirroring `Vec::new` /
-  `Vec::with_capacity`.
-- Alternative strategy: `SyncSender::try_send` returns an error immediately when full
+  default bound (`2 × size`), `with_bound(size, bound)` sets it explicitly — mirroring
+  `Vec::new` / `Vec::with_capacity`.
+- Alternative strategy: crossbeam's `try_send` returns an error immediately when full
   (**reject / shed load**) instead of blocking (**wait for room**). The pool uses `send`.
- 
+
+### Idle timer (`select!`)
+
+A plain `recv()` can only wait on **one** channel. `select!` lets a worker wait on the
+jobs receiver **and** an idle timer at once, reacting to whichever fires first:
+```rust
+loop {
+    select! {
+        recv(receiver) -> msg => match msg { Ok(task) => { /* run */ } Err(_) => break },
+        recv(after(Duration::from_secs(2))) -> _ => println!("worker {id}: idle 2s"),
+    }
+}
+```
+`after(dur)` is a one-shot timer channel, recreated each iteration so the countdown resets
+on activity. The idle log is **informational only** — this fixed-size pool does **not**
+retire idle workers (that would ratchet the pool to zero). Scale-down *and* scale-up
+(elastic autoscaling: core + max + keep-alive, like a k8s HPA) is a **separate future
+project**.
+
 ---
 
 ## Usage
@@ -234,11 +249,12 @@ fn main() {
 }
 ```
 
-Run the demo:
+Run the examples:
 ```bash
-cargo run                 # if demo is the only binary
-# or
-cargo run --bin demo      # src/bin/demo.rs
+cargo run --example demo          # basic run + clean shutdown
+cargo run --example panic_loop    # panic isolation (catch_unwind)
+cargo run --example backpressure  # bounded send pacing the producer
+cargo run --example crossbeam     # select! idle-timer heartbeats
 ```
 
 Output order varies every run — that interleaving **is** the parallelism.
@@ -251,18 +267,19 @@ Output order varies every run — that interleaving **is** the parallelism.
 |------:|---------|--------|
 | **1** | Core pool: `new`, `execute`, worker receive-loop | ✅ **Done** |
 | **2** | Graceful shutdown (`Drop` + `join`, `Option` + `take`), clean loop exit, `Task` job tracing | ✅ **Done** |
-| **3** | Robustness (`catch_unwind` around jobs) + backpressure (`sync_channel`) | ✅ **Done** |
-| **4** | Swap `std::mpsc` → `crossbeam-channel` (clonable receiver, drop the `Mutex`, `select!`) | ⬜ Planned |
+| **3** | Robustness (`catch_unwind` around jobs) + backpressure (bounded channel) | ✅ **Done** |
+| **4** | Lock-free dispatch (`crossbeam-channel`, `Mutex` removed) + `select!` idle-timer | ✅ **Done** |
+| **5** | Elastic / autoscaling pool (core + max + keep-alive) — *separate future project* | ⬜ Planned |
 
----
-
-### Known limitations (end of Layer 2)
-- **A panicking job permanently kills its worker** (pool shrinks, no respawn). The lock
-  timing keeps it from poisoning the mutex, so the *other* workers survive. *(Layer 3: `catch_unwind`.)*
-- **`join().unwrap()` in `Drop`** panics if a worker panicked — risky inside a drop.
-- **Dispatch serialized through a `Mutex`** — `std::mpsc` single-consumer. *(Layer 4.)*
-- **Unbounded queue** — no backpressure. *(Layer 3.)*
-- `execute` requires the caller to pass a `job_id` (could auto-assign with `AtomicUsize`).
+### Known limitations (end of Layer 4)
+Earlier limitations (graceful shutdown, panicking-job isolation, backpressure, `Mutex`-free
+dispatch) were resolved in Layers 2–4. What's still open at the finished fixed-size pool:
+- **No elastic scaling** — the pool is fixed-size; the `select!` idle timer only logs.
+  Autoscaling (core + max + keep-alive) is a *separate future project*.
+- **`execute` takes a caller-supplied `job_id`** — could auto-assign with an `AtomicUsize`.
+- **`join().unwrap()` in `Drop`** — a latent footgun, now largely moot (job panics are
+  caught; no `Mutex` left to poison), but a worker panic would still propagate into `Drop`.
+- **A fresh `after()` timer per loop iteration** — harmless here; reuse one under high load.
 
 ---
 
@@ -270,5 +287,5 @@ Output order varies every run — that interleaving **is** the parallelism.
 
 Full design reasoning and alternatives are in [`ADR.md`](./ADR.md) — including why a
 closure (vs. a trait object or a serializable message), why the sender lives in the pool
-and the receiver in the workers, the `let` vs `while let` lock gotcha, and the contrast
-with `textstat`'s fan-in design.
+and the receiver in the workers, the `std::mpsc` → `crossbeam` evolution and the `while
+let` lock gotcha, `select!`, and the contrast with `textstat`'s fan-in design.
