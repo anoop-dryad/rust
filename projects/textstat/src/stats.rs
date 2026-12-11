@@ -51,12 +51,13 @@ impl TextStats {
         let mut freq_tuple: Vec<(String, usize)> = self
             .word_frequency
             .iter()
-            .map(|(k, v)| (k.clone(), *v))
+            .map(|(word, count)| (word.clone(), *count))
             .collect();
 
-        freq_tuple.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+        freq_tuple.sort_unstable_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
         freq_tuple.into_iter().take(k).collect()
     }
+
     /// Build a human-readable summary line.
     pub fn summary(&self) -> String {
         format!(
