@@ -152,6 +152,13 @@ name = "lifetimes"
 version = "0.1.0"
 
 [[package]]
+name = "logpipe"
+version = "0.1.0"
+dependencies = [
+ "crossbeam-channel",
+]
+
+[[package]]
 name = "modules"
 version = "0.1.0"
 
