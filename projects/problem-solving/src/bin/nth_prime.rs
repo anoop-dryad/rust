@@ -22,7 +22,7 @@ pub fn nth(n: u32) -> u32 {
 }
 
 fn is_prime(n: u32) -> bool {
-    (2..=n.isqrt()).all(|c| n % c != 0)
+    (2..=n.isqrt()).all(|c| !n.is_multiple_of(c))
 }
 
 #[cfg(test)]
