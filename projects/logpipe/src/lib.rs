@@ -20,11 +20,16 @@ fn aggregate(rx: Receiver<String>) -> Summary {
     Summary { total: count }
 }
 
-pub fn run(lines: Vec<String>) -> Summary {
+pub fn run(sources: Vec<Vec<String>>) -> Summary {
     let (tx, rx) = unbounded();
-    thread::spawn(move || {
-        source(lines, tx);
-    });
+    for lines in sources {
+        let tx = tx.clone();
+        thread::spawn(move || {
+            source(lines, tx);
+        });
+    }
+
+    drop(tx);
 
     aggregate(rx)
 }
@@ -37,12 +42,15 @@ mod tests {
     fn test_run() {
         assert_eq!(
             run(vec![
-                "Anoop".to_string(),
-                "Manasa".to_string(),
-                "Ishaan".to_string()
+                vec![
+                    "Anoop".to_string(),
+                    "Manasa".to_string(),
+                    "Ishaan".to_string()
+                ],
+                vec!["Akhil".to_string(), "Chaithra".to_string()]
             ])
             .total,
-            3
+            5
         )
     }
 }
