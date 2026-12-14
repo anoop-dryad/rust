@@ -1,4 +1,4 @@
-use crossbeam_channel::{Receiver, Sender, unbounded};
+use crossbeam_channel::{Receiver, Sender, bounded};
 use std::{collections::HashMap, thread};
 
 #[derive(Debug)]
@@ -76,8 +76,8 @@ fn aggregate(rx_b: Receiver<Processed>) -> Summary {
 }
 
 pub fn run(sources: Vec<Vec<String>>) -> Summary {
-    let (tx_a, rx_a) = unbounded();
-    let (tx_b, rx_b) = unbounded();
+    let (tx_a, rx_a) = bounded(100);
+    let (tx_b, rx_b) = bounded(100);
     for lines in sources {
         let tx_a = tx_a.clone();
         thread::spawn(move || {
