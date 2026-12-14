@@ -1,5 +1,5 @@
 use crossbeam_channel::{Receiver, Sender, unbounded};
-use std::thread;
+use std::{collections::HashMap, thread};
 
 #[derive(Debug)]
 pub struct Event {
@@ -8,16 +8,35 @@ pub struct Event {
     pub message: String,
 }
 
+#[derive(Debug)]
+pub struct Summary {
+    pub total: usize,
+    pub by_type: HashMap<String, usize>,
+    pub malformed: usize,
+}
+
+enum Processed {
+    Event(Event),
+    Malformed,
+}
+
 fn source(lines: Vec<String>, tx: Sender<String>) {
     for line in lines {
         tx.send(line).unwrap();
     }
 }
 
-fn worker(rx_a: Receiver<String>, tx_b: Sender<Event>) {
+fn worker(rx_a: Receiver<String>, tx_b: Sender<Processed>) {
     for raw in rx_a {
-        if let Some(event) = parse_event(raw) {
-            tx_b.send(event).unwrap();
+        match parse_event(raw) {
+            Some(event) => {
+                if event.event_type != "INFO" {
+                    tx_b.send(Processed::Event(event)).unwrap();
+                }
+            }
+            None => {
+                tx_b.send(Processed::Malformed).unwrap();
+            }
         }
     }
 }
@@ -27,9 +46,6 @@ fn parse_event(raw_event: String) -> Option<Event> {
     let source = parts.next()?;
     let level = parts.next()?;
     let message = parts.collect::<Vec<_>>().join(" ");
-    if level == "INFO" {
-        return None;
-    }
 
     Some(Event {
         source: source.to_string(),
@@ -38,15 +54,28 @@ fn parse_event(raw_event: String) -> Option<Event> {
     })
 }
 
-fn aggregate(rx: Receiver<Event>) -> Vec<Event> {
-    let mut event_list: Vec<Event> = vec![];
-    for event in rx {
-        event_list.push(event);
+fn aggregate(rx_b: Receiver<Processed>) -> Summary {
+    let mut by_type: HashMap<String, usize> = HashMap::new();
+    let mut total = 0;
+    let mut malformed = 0;
+    for event in rx_b {
+        match event {
+            Processed::Event(data) => {
+                *by_type.entry(data.event_type).or_insert(0) += 1;
+                total += 1;
+            }
+            Processed::Malformed => malformed += 1,
+        }
     }
-    event_list
+
+    Summary {
+        total,
+        by_type,
+        malformed,
+    }
 }
 
-pub fn run(sources: Vec<Vec<String>>) -> Vec<Event> {
+pub fn run(sources: Vec<Vec<String>>) -> Summary {
     let (tx_a, rx_a) = unbounded();
     let (tx_b, rx_b) = unbounded();
     for lines in sources {
@@ -80,6 +109,7 @@ mod tests {
             vec![
                 "web-01 ERROR disk full".to_string(),
                 "db-02 INFO healthy".to_string(), // dropped
+                "oops".to_string(),               // malformed
             ],
             vec![
                 "web-01 WARN high load".to_string(),
@@ -87,6 +117,8 @@ mod tests {
                 "cache-1 ERROR evicted".to_string(),
             ],
         ]);
-        assert_eq!(out.len(), 3); // 5 lines in, 2 INFO filtered, 3 survive
+        assert_eq!(out.total, 3); // 5 lines in, 2 INFO filtered, 3 survive
+        assert_eq!(out.by_type.get("ERROR"), Some(&2));
+        assert_eq!(out.malformed, 1);
     }
 }
