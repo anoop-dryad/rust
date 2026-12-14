@@ -78,6 +78,7 @@ fn aggregate(rx_b: Receiver<Processed>) -> Summary {
 pub fn run(sources: Vec<Vec<String>>) -> Summary {
     let (tx_a, rx_a) = bounded(100);
     let (tx_b, rx_b) = bounded(100);
+    let mut join_handles = Vec::new();
     for lines in sources {
         let tx_a = tx_a.clone();
         thread::spawn(move || {
@@ -90,13 +91,21 @@ pub fn run(sources: Vec<Vec<String>>) -> Summary {
     for _ in 0..4 {
         let rx_a = rx_a.clone();
         let tx_b = tx_b.clone();
-        thread::spawn(move || worker(rx_a, tx_b));
+        join_handles.push(thread::spawn(move || worker(rx_a, tx_b)));
     }
 
     drop(rx_a);
     drop(tx_b);
 
-    aggregate(rx_b)
+    // 1. DRAIN first
+    let summary = aggregate(rx_b);
+
+    // 2. THEN join
+    for handle in join_handles {
+        handle.join().expect("worker thread panicked");
+    }
+
+    summary
 }
 
 #[cfg(test)]
@@ -120,5 +129,16 @@ mod tests {
         assert_eq!(out.total, 3); // 5 lines in, 2 INFO filtered, 3 survive
         assert_eq!(out.by_type.get("ERROR"), Some(&2));
         assert_eq!(out.malformed, 1);
+    }
+
+    #[test]
+    fn join_turns_a_panic_into_err() {
+        let handle = thread::spawn(|| panic!("boom"));
+
+        let result = match handle.join() {
+            Ok(_) => "All good",
+            Err(_) => "worker panicked",
+        };
+        assert_eq!(result, "worker panicked"); // the panic came back as Err, not a crash
     }
 }
