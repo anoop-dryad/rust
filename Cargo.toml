@@ -15,7 +15,7 @@ members = [
     "12-smart-pointers",
     "13-concurrency",
     "projects/logpipe",
-    "projects/problem-solving",
+    "projects/problem-solving", "projects/sensorhub",
     "projects/textstat",
     "projects/threadpool",
 ]
