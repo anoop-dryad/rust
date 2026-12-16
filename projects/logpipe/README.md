@@ -23,13 +23,13 @@ sources ──► channel A ──► workers ──► channel B ──► aggr
 ## Full architecture
 
 ```
- Vec<Vec<String>>   (input — one Vec of raw lines per source)
-        │
-        ▼
-┌──────────┐ ┌──────────┐ ┌──────────┐
-│ source 0 │ │ source 1 │ │ source N │      producer threads — emit raw String
-└────┬─────┘ └────┬─────┘ └────┬─────┘
-     └ tx_a.clone ┴ tx_a.clone ┘            drop original tx_a after spawning
+          Vec<Vec<String>>   (input — one Vec of raw lines per source)
+                 │
+                 ▼
+ ┌──────────┐ ┌──────────┐ ┌──────────┐
+ │ source 0 │ │ source 1 │ │ source N │      producer threads — emit raw String
+ └────┬─────┘ └────┬─────┘ └────┬─────┘
+      └ tx_a.clone ┴ tx_a.clone ┘            drop original tx_a after spawning
                    ▼
           ╔═══════════════════╗
           ║   channel A       ║  bounded(100)        ← FAN-IN
@@ -37,23 +37,23 @@ sources ──► channel A ──► workers ──► channel B ──► aggr
           ╚═════════╤═════════╝
       ┌──────┬──────┼──────┬──────┐          rx_a.clone() per worker (MPMC)
       ▼      ▼      ▼      ▼      ▼
-   ┌─────┐┌─────┐┌─────┐┌─────┐             4 worker threads:
-   │ w0  ││ w1  ││ w2  ││ w3  │               parse  (String → Option<Event>)
-   └──┬──┘└──┬──┘└──┬──┘└──┬──┘               filter (drop INFO)
+      ┌─────┐┌─────┐┌─────┐┌─────┐             4 worker threads:
+      │ w0  ││ w1  ││ w2  ││ w3  │               parse  (String → Option<Event>)
+      └──┬──┘└──┬──┘└──┬──┘└──┬──┘               filter (drop INFO)
       └ tx_b.clone ┴ tx_b.clone ┘            drop original tx_b after spawning
                    ▼
-          ╔════════════════════╗
-          ║   channel B        ║  bounded(100)       ← FAN-IN again
-          ║   Sender<Processed>║   Processed = Event | Malformed
-          ╚═════════╤══════════╝
-                    ▼
-            ┌───────────────┐
-            │   aggregate   │   main thread — reduce the stream
-            └───────┬───────┘
-                    ▼
-       Summary { total, by_type, malformed }
-                    │
-            join(workers) → surface any panic
+        ╔════════════════════╗
+        ║   channel B        ║  bounded(100)       ← FAN-IN again
+        ║   Sender<Processed>║   Processed = Event | Malformed
+        ╚═════════╤══════════╝
+                  ▼
+          ┌───────────────┐
+          │   aggregate   │   main thread — reduce the stream
+          └───────┬───────┘
+                  ▼
+      Summary { total, by_type, malformed }
+                  │
+      join(workers) → surface any panic
 ```
 
 Three stages, two channels, three kinds of concurrency pattern stacked:
