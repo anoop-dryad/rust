@@ -25,23 +25,24 @@ Telemetry ingestion is many connections, each mostly idle waiting for data. 1000
 
 ```
   sensor 0 ─┐
-  sensor 1 ─┤   each an async task,            ┌──────────────┐
-  sensor 2 ─┤   sending on tx.clone()          │   main        │
-    …       ├──────────────►╔═══════════════╗  │  waits on     │
-  sensor 9 ─┘               ║ tokio mpsc    ║  │  Ctrl-C       │
-                            ║ channel(100)  ║  └──────┬────────┘
-                            ║ (fan-in,      ║         │ watch::send(true)
-                            ║  single-consumer)       ▼
-                            ╚═══════╤═══════╝   ┌──────────────┐
-                                    ▼           │  shutdown    │
-                           ┌─────────────────┐  │  (watch<bool>)│
-                           │   aggregate      │◄─┘
-                           │   select! {      │
-                           │     recv  → tally│──► per-1s window:
-                           │     tick  → emit │     "window: N readings, avg X"
-                           │     shutdown→close│
-                           │   }              │
-                           └─────────────────┘
+  sensor 1 ─┤   each an async task,                ┌───────────────┐
+  sensor 2 ─┤   sending on tx.clone()              │   main        │
+    …       ├──────────────►╔═══════════════╗      │  waits on     │
+  sensor 9 ─┘               ║ tokio mpsc    ║      │  Ctrl-C       │
+                            ║ channel(100)  ║      └──────┬────────┘
+                            ║ (fan-in,      ║             │ watch::send(true)
+                            ║  single-consumer)           ▼
+                            ╚═══════╤═══════╝     ┌──────────────┐
+                                    ▼             │  shutdown    │
+                           ┌───────────────────┐  │ (watch<bool>)│
+                           │   aggregate       │  └──────┬───────┘
+                           │   select!         │  ◄──────┘
+                           │  {                │
+                           │    recv  → tally  │──► per-1s window:
+                           │    tick  → emit   │     "window: N readings, avg X"
+                           │    shutdown→close │
+                           │  }                │
+                           └───────────────────┘
 ```
 
 Three event sources, one task, via `tokio::select!`:
