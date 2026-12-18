@@ -1,15 +1,15 @@
 # Sensorhub — Architecture Decision Record (ADR)
 
-**Status:** Layers 1–4 complete (2026-12-17)
-**Project:** Project C of the Rust concurrency series — built after `threadpool` and `logpipe`. The first **async** project.
-**What it is:** an **async telemetry aggregator** on tokio. Many sensors stream readings concurrently; one aggregator merges them, emits per-window statistics (tumbling windows), and shuts down gracefully on Ctrl-C, draining in-flight data.
-**Real-world analog:** a scaled-down **MQTT → Kinesis ingestion service** — the kind of data-plane infra software that sits between field devices and a stream, written in async Rust precisely because it juggles many I/O-bound connections.
+- **Status:** Layers 1–4 complete (2026-12-17)
+- **Project:** Project C of the Rust concurrency series — built after `threadpool` and `logpipe`. The first **async** project.
+- **What it is:** an **async telemetry aggregator** on tokio. Many sensors stream readings concurrently; one aggregator merges them, emits per-window statistics (tumbling windows), and shuts down gracefully on Ctrl-C, draining in-flight data.
+- **Real-world analog:** a scaled-down **MQTT → Kinesis ingestion service** — the kind of data-plane infra software that sits between field devices and a stream, written in async Rust precisely because it juggles many I/O-bound connections.
 
 ---
 
 ## How to read this ADR
 
-Decisions are grouped by the **layer** that introduced them. Each records **Context / Decision / Why / Consequences** (with a Python or threads contrast where it helps — this is a Python→Rust learner's project, and the whole point of sensorhub was to meet async *after* having built the thread-based versions in `threadpool`/`logpipe`).
+Decisions are grouped by the **layer** that introduced them. Each records **Context / Decision / Why / Consequences** (the whole point of sensorhub was to meet async *after* having built the thread-based versions in `threadpool`/`logpipe`).
 
 A **Deep Async Concepts** appendix at the end captures the mechanics we dug into (polling vs events, `Pin`, fresh-vs-reused futures, spawn-vs-await) — the understanding behind the decisions.
 
