@@ -1,5 +1,6 @@
 use std::sync::{Arc, Mutex};
 
+mod app_error;
 use axum::{
     Json, Router,
     extract::State,
@@ -63,10 +64,15 @@ async fn stats(State(state): State<SharedState>) -> Json<Stats> {
 async fn add_reading(
     State(state): State<SharedState>,
     Json(reading): Json<NewReading>,
-) -> StatusCode {
+) -> Result<StatusCode, app_error::AppError> {
+    if reading.value < 0.0 {
+        return Err(app_error::AppError::InvalidReading(
+            "reading cannot be negative".into(),
+        ));
+    }
     let mut s = state.lock().unwrap();
     s.count += 1;
     s.sum += reading.value;
 
-    StatusCode::CREATED
+    Ok(StatusCode::CREATED)
 }
