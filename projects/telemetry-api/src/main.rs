@@ -1,7 +1,7 @@
 mod app_error;
 use axum::{
     Json, Router,
-    extract::State,
+    extract::{Path, State},
     http::StatusCode,
     routing::{get, post},
 };
@@ -34,8 +34,8 @@ async fn main() {
 
     let app = Router::new()
         .route("/", get(health))
-        .route("/stats", get(stats))
-        .route("/readings", post(add_reading))
+        .route("/sensors/{sensor_id}/stats", get(stats))
+        .route("/sensors/{sensor_id}/readings", post(add_reading))
         .with_state(pool);
 
     let listener = TcpListener::bind("0.0.0.0:3000").await.unwrap();
@@ -46,11 +46,17 @@ async fn health() -> String {
     String::from("Server is up and running")
 }
 
-async fn stats(State(pool): State<PgPool>) -> Result<Json<Stats>, app_error::AppError> {
-    // alias name 'total!', ! tells the compiler that this value is mandatory and cannot be an Option
-    let row = sqlx::query!(r#"SELECT COUNT(*) as "total!", AVG(value) FROM readings"#)
-        .fetch_one(&pool)
-        .await?;
+async fn stats(
+    Path(sensor_id): Path<i32>,
+    State(pool): State<PgPool>,
+) -> Result<Json<Stats>, app_error::AppError> {
+    // alias name 'total!', ! SQLx's macro to treat that column as never NULL, so it generates i64 instead of Option<i64>
+    let row = sqlx::query!(
+        r#"SELECT COUNT(*) as "total!", AVG(value) as avg FROM readings WHERE sensor_id = $1"#,
+        sensor_id
+    )
+    .fetch_one(&pool)
+    .await?;
 
     Ok(Json(Stats {
         total_readings: row.total as usize,
@@ -58,9 +64,10 @@ async fn stats(State(pool): State<PgPool>) -> Result<Json<Stats>, app_error::App
     }))
 }
 
-// curl -X POST localhost:3000/readings -H 'content-type: application/json' -d '{"value":20}'
+// curl -X POST localhost:3000/sensors/42/readings -H 'content-type: application/json' -d '{"value":20}'
 #[axum::debug_handler]
 async fn add_reading(
+    Path(sensor_id): Path<i32>,
     State(pool): State<PgPool>,
     Json(reading): Json<NewReading>,
 ) -> Result<StatusCode, app_error::AppError> {
@@ -69,9 +76,13 @@ async fn add_reading(
             "reading cannot be negative".into(),
         ));
     }
-    sqlx::query!("INSERT INTO readings (value) VALUES ($1)", reading.value)
-        .execute(&pool)
-        .await?;
+    sqlx::query!(
+        "INSERT INTO readings (value, sensor_id) VALUES ($1, $2)",
+        reading.value,
+        sensor_id
+    )
+    .execute(&pool)
+    .await?;
 
     Ok(StatusCode::CREATED)
 }
