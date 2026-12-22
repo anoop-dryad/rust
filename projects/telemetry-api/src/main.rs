@@ -47,14 +47,14 @@ async fn health() -> String {
 }
 
 async fn stats(State(pool): State<PgPool>) -> Result<Json<Stats>, app_error::AppError> {
-    let (total, avg): (i64, Option<f64>) =
-        sqlx::query_as("SELECT COUNT(*), AVG(value) FROM readings")
-            .fetch_one(&pool)
-            .await?;
+    // alias name 'total!', ! tells the compiler that this value is mandatory and cannot be an Option
+    let row = sqlx::query!(r#"SELECT COUNT(*) as "total!", AVG(value) FROM readings"#)
+        .fetch_one(&pool)
+        .await?;
 
     Ok(Json(Stats {
-        total_readings: total as usize,
-        average: avg.unwrap_or(0.0),
+        total_readings: row.total as usize,
+        average: row.avg.unwrap_or(0.0),
     }))
 }
 
@@ -69,8 +69,7 @@ async fn add_reading(
             "reading cannot be negative".into(),
         ));
     }
-    sqlx::query("INSERT INTO readings (value) VALUES ($1)")
-        .bind(reading.value)
+    sqlx::query!("INSERT INTO readings (value) VALUES ($1)", reading.value)
         .execute(&pool)
         .await?;
 
