@@ -20,7 +20,7 @@ impl IntoResponse for AppError {
             AppError::Conflict(m) => (StatusCode::CONFLICT, m),
             AppError::NotFound(m) => (StatusCode::NOT_FOUND, m),
             AppError::Database(e) => {
-                eprintln!("database error: {e}");
+                tracing::error!("database error: {e}");
                 (
                     StatusCode::INTERNAL_SERVER_ERROR,
                     "internal error".to_string(),

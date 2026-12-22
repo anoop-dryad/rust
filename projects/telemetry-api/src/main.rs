@@ -9,6 +9,7 @@ use axum::{
 use serde::{Deserialize, Serialize};
 use sqlx::postgres::{PgPool, PgPoolOptions};
 use tokio::net::TcpListener;
+use tower_http::trace::TraceLayer;
 
 #[derive(Serialize)]
 struct Stats {
@@ -36,6 +37,12 @@ struct NewSensor {
 #[tokio::main]
 async fn main() {
     dotenvy::dotenv().ok();
+    tracing_subscriber::fmt() // 2. then set up logging, which reads RUST_LOG now
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()),
+        )
+        .init();
+
     let databse_url = std::env::var("DATABASE_URL").expect("Database url not found");
     let pool = PgPoolOptions::new()
         .max_connections(20)
@@ -50,6 +57,7 @@ async fn main() {
         .route("/sensors/{sensor_id}/stats", get(stats))
         .route("/sensors/{sensor_id}/readings", post(add_reading))
         .route("/sensors", post(add_sensor))
+        .layer(TraceLayer::new_for_http()) // for request logs
         .with_state(pool);
 
     let listener = TcpListener::bind("0.0.0.0:3000").await.unwrap();
