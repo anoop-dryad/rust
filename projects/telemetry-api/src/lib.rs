@@ -15,7 +15,7 @@ use state::AppState;
 
 pub async fn run() {
     dotenvy::dotenv().ok();
-    tracing_subscriber::fmt() // 2. then set up logging, which reads RUST_LOG now
+    tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()),
         )
@@ -34,9 +34,10 @@ pub async fn run() {
         .layer(TraceLayer::new_for_http())
         .with_state(state);
 
-    let listener = TcpListener::bind(format!("0.0.0.0:{}", config.port))
+    let listener = TcpListener::bind(("0.0.0.0", config.port))
         .await
-        .unwrap();
+        .expect("failed to bind port");
 
+    tracing::info!("listening on {}", listener.local_addr().unwrap());
     axum::serve(listener, app).await.unwrap();
 }
