@@ -1,5 +1,3 @@
-mod app_error;
-
 use axum::{
     Json, Router,
     extract::{Path, State},
@@ -10,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use sqlx::postgres::{PgPool, PgPoolOptions};
 use tokio::net::TcpListener;
 use tower_http::trace::TraceLayer;
+mod error;
 
 #[derive(Serialize)]
 struct Stats {
@@ -71,7 +70,7 @@ async fn health() -> String {
 async fn stats(
     Path(sensor_id): Path<i64>,
     State(pool): State<PgPool>,
-) -> Result<Json<Stats>, app_error::AppError> {
+) -> Result<Json<Stats>, error::AppError> {
     let exists = sqlx::query_scalar!(
         r#"SELECT EXISTS(SELECT 1 FROM sensors WHERE id = $1) AS "exists!""#,
         sensor_id
@@ -80,7 +79,7 @@ async fn stats(
     .await?;
 
     if !exists {
-        return Err(app_error::AppError::NotFound(format!(
+        return Err(error::AppError::NotFound(format!(
             "sensor {sensor_id} not found"
         )));
     }
@@ -105,9 +104,9 @@ async fn add_reading(
     Path(sensor_id): Path<i64>,
     State(pool): State<PgPool>,
     Json(reading): Json<NewReading>,
-) -> Result<StatusCode, app_error::AppError> {
+) -> Result<StatusCode, error::AppError> {
     if reading.value < 0.0 {
-        return Err(app_error::AppError::BadRequest(
+        return Err(error::AppError::BadRequest(
             "reading cannot be negative".into(),
         ));
     }
@@ -126,7 +125,7 @@ async fn add_reading(
 async fn add_sensor(
     State(pool): State<PgPool>,
     Json(sensor): Json<NewSensor>,
-) -> Result<(StatusCode, Json<CreatedSensor>), app_error::AppError> {
+) -> Result<(StatusCode, Json<CreatedSensor>), error::AppError> {
     let id = sqlx::query_scalar!(
         "INSERT INTO sensors (eui, serial_id) VALUES ($1, $2) RETURNING id",
         sensor.eui.as_slice(),
