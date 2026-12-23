@@ -1,5 +1,7 @@
 mod config;
 mod error;
+mod models;
+mod repo;
 mod state;
 
 use axum::{
@@ -8,13 +10,14 @@ use axum::{
     http::StatusCode,
     routing::{get, post},
 };
-use serde::{Deserialize, Serialize};
 use sqlx::postgres::PgPoolOptions;
 use tokio::net::TcpListener;
 use tower_http::trace::TraceLayer;
 
 use config::Config;
 use error::AppError;
+use models::readings::{NewReading, Stats};
+use models::sensors::{CreatedSensor, NewSensor};
 use state::AppState;
 
 pub async fn run() {
@@ -42,31 +45,10 @@ pub async fn run() {
         .layer(TraceLayer::new_for_http()) // for request logs
         .with_state(state);
 
-    let listener = TcpListener::bind("0.0.0.0:3000").await.unwrap();
+    let listener = TcpListener::bind(format!("0.0.0.0:{}", config.port))
+        .await
+        .unwrap();
     axum::serve(listener, app).await.unwrap();
-}
-
-#[derive(Serialize)]
-struct Stats {
-    total_readings: usize,
-    average: f64,
-}
-
-#[derive(Serialize)]
-struct CreatedSensor {
-    id: i64,
-}
-
-#[derive(Deserialize)]
-struct NewReading {
-    value: f64,
-}
-
-#[derive(Deserialize)]
-struct NewSensor {
-    #[serde(with = "hex")]
-    eui: [u8; 8],
-    serial_id: String,
 }
 
 async fn health() -> String {
@@ -76,35 +58,21 @@ async fn health() -> String {
 async fn stats(
     Path(sensor_id): Path<i64>,
     State(state): State<AppState>,
-) -> Result<Json<Stats>, error::AppError> {
-    let exists = sqlx::query_scalar!(
-        r#"SELECT EXISTS(SELECT 1 FROM sensors WHERE id = $1) AS "exists!""#,
-        sensor_id
-    )
-    .fetch_one(&state.pool)
-    .await?;
-
+) -> Result<Json<Stats>, AppError> {
+    let exists = repo::sensors::exists(&state.pool, sensor_id).await?;
     if !exists {
         return Err(error::AppError::NotFound(format!(
             "sensor {sensor_id} not found"
         )));
     }
 
-    // alias name 'total!', ! SQLx's macro to treat that column as never NULL, so it generates i64 instead of Option<i64>
-    let row = sqlx::query!(
-        r#"SELECT COUNT(*) as "total!", AVG(value) as avg FROM readings WHERE sensor_id = $1"#,
-        sensor_id
-    )
-    .fetch_one(&state.pool)
-    .await?;
-
+    let reading_stats = repo::readings::stats(&state.pool, sensor_id).await?;
     Ok(Json(Stats {
-        total_readings: row.total as usize,
-        average: row.avg.unwrap_or(0.0),
+        total_readings: reading_stats.total as usize,
+        average: reading_stats.avg.unwrap_or(0.0),
     }))
 }
 
-// curl -X POST localhost:3000/sensors/42/readings -H 'content-type: application/json' -d '{"value":20}'
 #[axum::debug_handler]
 async fn add_reading(
     Path(sensor_id): Path<i64>,
@@ -116,14 +84,7 @@ async fn add_reading(
             "reading cannot be negative".into(),
         ));
     }
-    sqlx::query!(
-        "INSERT INTO readings (value, sensor_id) VALUES ($1, $2)",
-        reading.value,
-        sensor_id
-    )
-    .execute(&state.pool)
-    .await?;
-
+    repo::readings::insert(&state.pool, reading.value, sensor_id).await?;
     Ok(StatusCode::CREATED)
 }
 
@@ -131,22 +92,17 @@ async fn add_reading(
 async fn add_sensor(
     State(state): State<AppState>,
     Json(sensor): Json<NewSensor>,
-) -> Result<(StatusCode, Json<CreatedSensor>), error::AppError> {
-    let id = sqlx::query_scalar!(
-        "INSERT INTO sensors (eui, serial_id) VALUES ($1, $2) RETURNING id",
-        sensor.eui.as_slice(),
-        sensor.serial_id
-    )
-    .fetch_one(&state.pool)
-    .await?;
-
+) -> Result<(StatusCode, Json<CreatedSensor>), AppError> {
+    let id = repo::sensors::create(&state.pool, &sensor.eui, &sensor.serial_id).await?;
     Ok((StatusCode::CREATED, Json(CreatedSensor { id })))
 }
 
 /*
-B='-H content-type:application/json'
-curl -i -X POST localhost:3000/sensors $B -d '{"eui":"70b3d57ed0001234","serial_id":"SN-1"}'  # 201
-curl -i -X POST localhost:3000/sensors $B -d '{"eui":"70b3d57ed0001234","serial_id":"SN-2"}'  # 409
-curl -i -X POST localhost:3000/sensors/999/readings $B -d '{"value":5}'                       # 404
+
+curl -X POST localhost:3000/sensors/42/readings -H 'content-type: application/json' -d '{"value":20}'
+curl -i -X POST localhost:3000/sensors -H content-type:application/json -d '{"eui":"70b3d57ed0001234","serial_id":"SN-1"}'  # 201
+curl -i -X POST localhost:3000/sensors -H content-type:application/json -d '{"eui":"70b3d57ed0001234","serial_id":"SN-2"}'  # 409
+curl -i -X POST localhost:3000/sensors/999/readings -H content-type:application/json -d '{"value":5}'                       # 404
 curl -i localhost:3000/sensors/999/stats
+
 */
