@@ -2,11 +2,22 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Serialize)]
 pub struct Stats {
-    pub total_readings: usize,
-    pub average: f64,
+    pub total_readings: i64,
+    pub average: Option<f64>,
 }
 
 #[derive(Deserialize)]
 pub struct NewReading {
+    pub value: f64,
+}
+
+#[derive(Deserialize)]
+pub struct ListParams {
+    pub limit: Option<i64>,
+}
+
+#[derive(Serialize)]
+pub struct Reading {
+    pub id: i64,
     pub value: f64,
 }
