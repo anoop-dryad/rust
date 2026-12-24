@@ -56,6 +56,7 @@ pub async fn list(
         .map(|reading| Reading {
             id: reading.id,
             value: reading.value,
+            received_at: reading.received_at.to_jiff(),
         })
         .collect();
     Ok(Json(readings))
