@@ -20,4 +20,5 @@ pub struct ListParams {
 pub struct Reading {
     pub id: i64,
     pub value: f64,
+    pub received_at: jiff::Timestamp,
 }

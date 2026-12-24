@@ -8,6 +8,7 @@ pub struct ReadingStats {
 pub struct RawReading {
     pub id: i64,
     pub value: f64,
+    pub received_at: jiff_sqlx::Timestamp,
 }
 
 pub async fn insert(pool: &PgPool, reading: f64, sensor_id: i64) -> Result<i64, sqlx::Error> {
@@ -38,7 +39,8 @@ pub async fn list(
 ) -> Result<Vec<RawReading>, sqlx::Error> {
     sqlx::query_as!(
         RawReading,
-        "SELECT id, value FROM readings WHERE sensor_id = $1 ORDER BY received_at DESC LIMIT $2",
+        r#"SELECT id, value, received_at AS "received_at:jiff_sqlx::Timestamp"
+        FROM readings WHERE sensor_id = $1 ORDER BY received_at DESC LIMIT $2"#,
         sensor_id,
         limit
     )
