@@ -1,9 +1,13 @@
 use sqlx::PgPool;
-
 // struct is specific to db results and shoul dnot be moved to models.
 pub struct ReadingStats {
     pub total: i64,
     pub avg: Option<f64>,
+}
+
+pub struct RawReading {
+    pub id: i64,
+    pub value: f64,
 }
 
 pub async fn insert(pool: &PgPool, reading: f64, sensor_id: i64) -> Result<i64, sqlx::Error> {
@@ -24,5 +28,20 @@ pub async fn stats(pool: &PgPool, sensor_id: i64) -> Result<ReadingStats, sqlx::
         sensor_id
     )
     .fetch_one(pool)
+    .await
+}
+
+pub async fn list(
+    pool: &PgPool,
+    sensor_id: i64,
+    limit: i64,
+) -> Result<Vec<RawReading>, sqlx::Error> {
+    sqlx::query_as!(
+        RawReading,
+        "SELECT id, value FROM readings WHERE sensor_id = $1 ORDER BY received_at DESC LIMIT $2",
+        sensor_id,
+        limit
+    )
+    .fetch_all(pool)
     .await
 }
