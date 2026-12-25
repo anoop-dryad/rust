@@ -5,13 +5,15 @@ pub struct ReadingStats {
     pub avg: Option<f64>,
 }
 
+// SQLx row only: jiff_sqlx wrapper needed because sqlx has no jiff feature. Never leaves the repo.
 struct RawReading {
     id: i64,
     value: f64,
     received_at: jiff_sqlx::Timestamp,
 }
 
-// this struct is used to prevent importing model Readings in to repo layer. keep segragation clear.
+// Public repo output: domain types only.
+// The repo never imports models/ or handlers/; handlers map this to the API shape.
 pub struct ReadingRecord {
     pub id: i64,
     pub value: f64,
