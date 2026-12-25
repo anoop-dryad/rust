@@ -50,14 +50,19 @@ pub async fn list(
         return Err(AppError::NotFound(format!("sensor {sensor_id} not found")));
     }
 
-    let raw_readings = repo::readings::list(&state.pool, sensor_id, limit).await?;
-    let readings: Vec<Reading> = raw_readings
+    let filter = repo::readings::ReadingFilter {
+        since: params.since,
+    };
+
+    let readings = repo::readings::list(&state.pool, sensor_id, &filter, limit)
+        .await?
         .into_iter()
-        .map(|reading| Reading {
-            id: reading.id,
-            value: reading.value,
-            received_at: reading.received_at.to_jiff(),
+        .map(|rr| Reading {
+            id: rr.id,
+            value: rr.value,
+            received_at: rr.received_at,
         })
         .collect();
+
     Ok(Json(readings))
 }

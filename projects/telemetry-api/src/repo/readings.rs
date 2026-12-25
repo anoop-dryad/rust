@@ -5,10 +5,22 @@ pub struct ReadingStats {
     pub avg: Option<f64>,
 }
 
-pub struct RawReading {
+struct RawReading {
+    id: i64,
+    value: f64,
+    received_at: jiff_sqlx::Timestamp,
+}
+
+// this struct is used to prevent importing model Readings in to repo layer. keep segragation clear.
+pub struct ReadingRecord {
     pub id: i64,
     pub value: f64,
-    pub received_at: jiff_sqlx::Timestamp,
+    pub received_at: jiff::Timestamp,
+}
+
+#[derive(Default)]
+pub struct ReadingFilter {
+    pub since: Option<jiff::Timestamp>,
 }
 
 pub async fn insert(pool: &PgPool, reading: f64, sensor_id: i64) -> Result<i64, sqlx::Error> {
@@ -35,15 +47,32 @@ pub async fn stats(pool: &PgPool, sensor_id: i64) -> Result<ReadingStats, sqlx::
 pub async fn list(
     pool: &PgPool,
     sensor_id: i64,
+    filter: &ReadingFilter,
     limit: i64,
-) -> Result<Vec<RawReading>, sqlx::Error> {
-    sqlx::query_as!(
+) -> Result<Vec<ReadingRecord>, sqlx::Error> {
+    let since = filter.since.map(jiff_sqlx::Timestamp::from);
+
+    let rows = sqlx::query_as!(
         RawReading,
         r#"SELECT id, value, received_at AS "received_at:jiff_sqlx::Timestamp"
-        FROM readings WHERE sensor_id = $1 ORDER BY received_at DESC LIMIT $2"#,
+        FROM readings 
+        WHERE sensor_id = $1 
+            AND ($2::timestamptz IS NULL OR received_at >= $2)
+        ORDER BY received_at DESC 
+        LIMIT $3"#,
         sensor_id,
+        since as Option<jiff_sqlx::Timestamp>,
         limit
     )
     .fetch_all(pool)
-    .await
+    .await?;
+
+    Ok(rows
+        .into_iter()
+        .map(|r| ReadingRecord {
+            id: r.id,
+            value: r.value,
+            received_at: r.received_at.to_jiff(),
+        })
+        .collect())
 }

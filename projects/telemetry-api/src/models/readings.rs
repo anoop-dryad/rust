@@ -14,6 +14,7 @@ pub struct NewReading {
 #[derive(Deserialize)]
 pub struct ListParams {
     pub limit: Option<i64>,
+    pub since: Option<jiff::Timestamp>,
 }
 
 #[derive(Serialize)]
