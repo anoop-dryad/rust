@@ -6,7 +6,7 @@ use sqlx::PgPool;
 use tower::ServiceExt;
 
 #[sqlx::test]
-async fn health_resturns_200(pool: PgPool) {
+async fn health_returns_200(pool: PgPool) {
     let res = telemetry_api::app(pool)
         .oneshot(Request::builder().uri("/").body(Body::empty()).unwrap())
         .await
