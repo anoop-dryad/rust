@@ -6,12 +6,19 @@ mod repo;
 mod routes;
 mod state;
 
-use sqlx::postgres::PgPoolOptions;
+use axum::Router;
+use sqlx::{PgPool, postgres::PgPoolOptions};
 use tokio::net::TcpListener;
 use tower_http::trace::TraceLayer;
 
 use config::Config;
 use state::AppState;
+
+pub fn app(pool: PgPool) -> Router {
+    routes::router()
+        .layer(TraceLayer::new_for_http())
+        .with_state(AppState { pool })
+}
 
 pub async fn run() {
     dotenvy::dotenv().ok();
@@ -29,11 +36,7 @@ pub async fn run() {
         .expect("failed to connect to DATABASE_URL");
     sqlx::migrate!().run(&pool).await.expect("migration failed");
 
-    let state = AppState { pool };
-    let app = routes::router()
-        .layer(TraceLayer::new_for_http())
-        .with_state(state);
-
+    let app = app(pool);
     let listener = TcpListener::bind(("0.0.0.0", config.port))
         .await
         .expect("failed to bind port");
