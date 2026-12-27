@@ -3,7 +3,7 @@ use axum::http::StatusCode;
 use serde_json::{Value, json};
 use sqlx::PgPool;
 
-use common::{add_readings, create_sensor, send};
+use common::{add_readings, create_sensor, insert_reading_at, insert_readings, send, values};
 
 #[sqlx::test]
 async fn create_readings_returns_201(pool: PgPool) {
@@ -126,4 +126,83 @@ async fn stats_with_no_readings_returns_null_average(pool: PgPool) {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(stats["total_readings"].as_i64(), Some(0));
     assert_eq!(stats.get("average"), Some(&Value::Null));
+}
+
+#[sqlx::test]
+async fn list_limit_above_max_is_clamped_to_1000(pool: PgPool) {
+    let app = telemetry_api::app(pool.clone());
+    let id = create_sensor(&app, "AABBCCDD12345588", "SN-1").await;
+    insert_readings(&pool, id, 1001).await;
+
+    let (status, list) = send(
+        &app,
+        "GET",
+        &format!("/sensors/{id}/readings?limit=5000"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(list.as_array().unwrap().len(), 1000);
+}
+
+#[sqlx::test]
+async fn list_without_limit_returns_100(pool: PgPool) {
+    let app = telemetry_api::app(pool.clone());
+    let id = create_sensor(&app, "AABBCCDD12345588", "SN-1").await;
+    insert_readings(&pool, id, 101).await;
+
+    let (status, list) = send(&app, "GET", &format!("/sensors/{id}/readings"), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(list.as_array().unwrap().len(), 100);
+}
+
+#[sqlx::test]
+async fn list_returns_newest_first(pool: PgPool) {
+    let app = telemetry_api::app(pool.clone());
+    let id = create_sensor(&app, "AABBCCDD12345588", "SN-1").await;
+    // inserted out of order on purpose: insertion order must not decide the result
+    insert_reading_at(&pool, id, 2.0, "2026-12-02T10:00:00Z").await;
+    insert_reading_at(&pool, id, 1.0, "2026-12-01T10:00:00Z").await;
+    insert_reading_at(&pool, id, 3.0, "2026-12-03T10:00:00Z").await;
+
+    let (status, list) = send(&app, "GET", &format!("/sensors/{id}/readings"), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(values(&list), vec![3.0, 2.0, 1.0]);
+}
+
+#[sqlx::test]
+async fn list_since_includes_readings_at_or_after(pool: PgPool) {
+    let app = telemetry_api::app(pool.clone());
+    let id = create_sensor(&app, "AABBCCDD12345588", "SN-1").await;
+    insert_reading_at(&pool, id, 1.0, "2026-12-01T10:00:00Z").await;
+    insert_reading_at(&pool, id, 2.0, "2026-12-02T10:00:00Z").await;
+    insert_reading_at(&pool, id, 3.0, "2026-12-03T10:00:00Z").await;
+
+    // exactly the 2nd reading's timestamp: `>=` must include it
+    let (status, list) = send(
+        &app,
+        "GET",
+        &format!("/sensors/{id}/readings?since=2026-12-02T10:00:00Z"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(values(&list), vec![3.0, 2.0]);
+}
+
+#[sqlx::test]
+async fn list_future_since_returns_empty(pool: PgPool) {
+    let app = telemetry_api::app(pool.clone());
+    let id = create_sensor(&app, "AABBCCDD12345588", "SN-1").await;
+    insert_reading_at(&pool, id, 1.0, "2026-12-01T10:00:00Z").await;
+
+    let (status, list) = send(
+        &app,
+        "GET",
+        &format!("/sensors/{id}/readings?since=2099-01-01T00:00:00Z"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(values(&list), Vec::<f64>::new());
 }
