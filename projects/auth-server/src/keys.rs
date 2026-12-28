@@ -10,8 +10,7 @@ pub struct Keys {
 }
 
 impl Keys {
-    pub fn load(path: &str) -> Self {
-        let pem = std::fs::read(path).unwrap_or_else(|e| panic!("failed to read {path}: {e}"));
+    pub fn from_pem(pem: &[u8]) -> Self {
         let signing_key =
             EncodingKey::from_ec_pem(&pem).expect("not a valid EC private key (PEM, PKCS#8)");
 
@@ -27,5 +26,9 @@ impl Keys {
             kid,
             jwks: JwkSet { keys: vec![jwk] },
         }
+    }
+    pub fn load(path: &str) -> Self {
+        let pem = std::fs::read(path).unwrap_or_else(|e| panic!("failed to read {path}: {e}"));
+        Self::from_pem(&pem)
     }
 }

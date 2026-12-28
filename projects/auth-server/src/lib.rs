@@ -5,7 +5,7 @@ mod routes;
 mod state;
 
 use crate::config::Config;
-use crate::keys::Keys;
+pub use crate::keys::Keys;
 use crate::state::AppState;
 use axum::Router;
 use std::sync::Arc;
