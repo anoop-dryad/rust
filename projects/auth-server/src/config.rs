@@ -1,6 +1,7 @@
 pub struct Config {
     pub signing_key_path: String,
     pub port: u16,
+    pub issuer: String,
 }
 
 impl Config {
@@ -11,10 +12,12 @@ impl Config {
             Ok(p) => p.parse().expect("PORT must be a number"),
             Err(_) => 2000,
         };
+        let issuer = std::env::var("ISSUER").expect("ISSUER must be set");
 
         Self {
             signing_key_path,
             port,
+            issuer,
         }
     }
 }

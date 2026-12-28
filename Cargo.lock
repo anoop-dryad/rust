@@ -103,6 +103,7 @@ dependencies = [
  "dotenvy",
  "jsonwebtoken",
  "p256",
+ "serde",
  "serde_json",
  "tokio",
  "tower",
