@@ -14,6 +14,7 @@ members = [
     "11-lifetimes",
     "12-smart-pointers",
     "13-concurrency",
+    "projects/auth-server",
     "projects/logpipe",
     "projects/problem-solving",
     "projects/sensorhub",
