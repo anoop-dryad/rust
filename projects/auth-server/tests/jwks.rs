@@ -13,7 +13,7 @@ async fn jwks_returns_signing_key() {
     let keys = test_keys();
     let expected_kid = keys.kid.clone();
 
-    let res = auth_server::app(keys)
+    let res = auth_server::app(keys, "http://test-issuer")
         .oneshot(
             Request::builder()
                 .uri("/.well-known/jwks.json")
