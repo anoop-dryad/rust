@@ -1,25 +1,6 @@
-use clap::{Parser, Subcommand};
-
-#[derive(Parser)]
-#[command(version, about, long_about = None)]
-struct Cli {
-    #[command(subcommand)]
-    command: Option<Command>,
-}
-
-#[derive(Subcommand)]
-enum Command {
-    /// Start the HTTP server (default when no subcommand is given)
-    Serve,
-    /// Register a client and print its secret once
-    RegisterClient {
-        client_id: String,
-        #[arg(long = "scope")]
-        scopes: Vec<String>,
-        #[arg(long = "audience", required = true)]
-        audiences: Vec<String>,
-    },
-}
+mod cli;
+use clap::Parser;
+use cli::{Cli, Command};
 
 #[tokio::main]
 async fn main() {

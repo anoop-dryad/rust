@@ -70,6 +70,9 @@ pub async fn create_client(
     Ok(secret)
 }
 
+/*
+cargo run -- register-client uplinks-worker --scope readings:write --audience telemetry-api
+*/
 pub async fn register_client(client_id: &str, scopes: &[String], audiences: &[String]) {
     dotenvy::dotenv().ok();
     let url = std::env::var("DATABASE_URL").expect("DATABASE_URL must be set");
