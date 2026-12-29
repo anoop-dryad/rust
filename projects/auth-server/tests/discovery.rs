@@ -6,14 +6,15 @@ use axum::{
 };
 use common::test_keys;
 use serde_json::{Value, json};
+use sqlx::PgPool;
 use tower::ServiceExt;
 
-#[tokio::test]
-async fn discovery_lists_endpoints_for_the_issuer() {
+#[sqlx::test]
+async fn discovery_lists_endpoints_for_the_issuer(pool: PgPool) {
     let keys = test_keys();
     let issuer = "http://test-issuer";
 
-    let res = auth_server::app(keys, issuer)
+    let res = auth_server::app(keys, issuer, pool)
         .oneshot(
             Request::builder()
                 .uri("/.well-known/openid-configuration")
@@ -42,12 +43,12 @@ async fn discovery_lists_endpoints_for_the_issuer() {
     );
 }
 
-#[tokio::test]
-async fn issuer_trailing_slash_is_trimmed() {
+#[sqlx::test]
+async fn issuer_trailing_slash_is_trimmed(pool: PgPool) {
     let keys = test_keys();
     let issuer = "http://test-issuer/";
 
-    let res = auth_server::app(keys, issuer)
+    let res = auth_server::app(keys, issuer, pool)
         .oneshot(
             Request::builder()
                 .uri("/.well-known/openid-configuration")
