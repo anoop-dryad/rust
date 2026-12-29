@@ -6,14 +6,15 @@ use axum::{
 };
 use common::test_keys;
 use serde_json::Value;
+use sqlx::PgPool;
 use tower::ServiceExt;
 
-#[tokio::test]
-async fn jwks_returns_signing_key() {
+#[sqlx::test]
+async fn jwks_returns_signing_key(pool: PgPool) {
     let keys = test_keys();
     let expected_kid = keys.kid.clone();
 
-    let res = auth_server::app(keys, "http://test-issuer")
+    let res = auth_server::app(keys, "http://test-issuer", pool)
         .oneshot(
             Request::builder()
                 .uri("/.well-known/jwks.json")
