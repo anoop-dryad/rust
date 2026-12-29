@@ -9,6 +9,7 @@ axum = "0.8.9"
 base64 = "0.23.1"
 clap = { version = "4.6.10", features = ["derive"] }
 dotenvy = "0.15.7"
+jiff = { version = "1.1.1", features = ["serde"] }
 jsonwebtoken = { version = "12.0.0", features = ["rust_crypto"] }
 rand = "0.10.5"
 serde = "1.0.230"
@@ -21,4 +22,5 @@ tracing-subscriber = { version = "0.3.24", features = ["env-filter"] }
 
 [dev-dependencies]
 p256 = "0.14.0"
+serde_urlencoded = "0.7.1"
 tower = { version = "0.5.3", features = ["util"] }

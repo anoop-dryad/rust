@@ -1,11 +1,13 @@
 mod config;
+mod credentials;
 mod discovery;
+mod error;
 mod handler;
 mod keys;
+mod models;
 mod repo;
 mod routes;
 mod state;
-
 use crate::config::Config;
 pub use crate::keys::Keys;
 use crate::repo::NewClient;
@@ -15,10 +17,6 @@ use sqlx::{PgPool, postgres::PgPoolOptions};
 use std::sync::Arc;
 use tokio::net::TcpListener;
 use tower_http::trace::TraceLayer;
-
-use argon2::{Argon2, password_hash::PasswordHasher};
-use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
-use rand::Rng;
 
 pub fn app(keys: Keys, issuer: &str, pool: PgPool) -> Router {
     let issuer = issuer.trim_end_matches("/");
@@ -53,19 +51,14 @@ pub async fn run() {
     axum::serve(listener, app).await.unwrap();
 }
 
-pub async fn register_client(client_id: &str, scopes: &[String], audiences: &[String]) {
-    dotenvy::dotenv().ok();
-    let url = std::env::var("DATABASE_URL").expect("DATABASE_URL must be set");
-    let pool = connect_db(&url).await;
-
-    let mut bytes = [0u8; 32];
-    rand::rng().fill_bytes(&mut bytes); // 256 random bits
-    let secret = URL_SAFE_NO_PAD.encode(bytes); // printable, URL-safe
-    let hash = Argon2::default()
-        .hash_password(secret.as_bytes()) // generates its own random salt
-        .expect("hashing failed")
-        .to_string(); // "$argon2id$v=19$m=19456,t=2,p=1$<salt>$<hash>"
-
+pub async fn create_client(
+    pool: &PgPool,
+    client_id: &str,
+    scopes: &[String],
+    audiences: &[String],
+) -> Result<String, sqlx::Error> {
+    let secret = credentials::generate_secret();
+    let hash = credentials::hash_secret(&secret);
     let client = NewClient {
         client_id: client_id.to_string(),
         secret_hash: hash,
@@ -73,17 +66,27 @@ pub async fn register_client(client_id: &str, scopes: &[String], audiences: &[St
         audiences: audiences.to_vec(),
     };
 
-    if let Err(e) = repo::register(&pool, &client).await {
-        match e.as_database_error() {
-            Some(db) if db.is_unique_violation() => {
-                eprintln!("client '{client_id}' already exists");
-            }
-            _ => eprintln!("failed to register client: {e}"),
-        }
-        std::process::exit(1);
-    }
+    repo::register(pool, &client).await?;
+    Ok(secret)
+}
 
-    handle_secret(client_id, &secret);
+pub async fn register_client(client_id: &str, scopes: &[String], audiences: &[String]) {
+    dotenvy::dotenv().ok();
+    let url = std::env::var("DATABASE_URL").expect("DATABASE_URL must be set");
+    let pool = connect_db(&url).await;
+
+    match create_client(&pool, client_id, scopes, audiences).await {
+        Ok(secret) => handle_secret(client_id, &secret),
+        Err(e) => {
+            match e.as_database_error() {
+                Some(db) if db.is_unique_violation() => {
+                    eprintln!("client '{client_id}' already exists")
+                }
+                _ => eprintln!("failed to register client: {e}"),
+            }
+            std::process::exit(1);
+        }
+    };
 }
 
 fn handle_secret(client_id: &str, secret: &str) {
