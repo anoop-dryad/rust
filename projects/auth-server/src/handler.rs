@@ -19,6 +19,14 @@ pub async fn document(State(state): State<AppState>) -> Json<Discovery> {
     Json(Discovery::new(&state.issuer))
 }
 
+/*
+curl -i -X POST localhost:2000/token \
+  --data-urlencode grant_type=client_credentials \
+  --data-urlencode client_id=uplinks-worker \
+  --data-urlencode client_secret='<paste-secret>' \
+  --data-urlencode scope=readings:write \
+  --data-urlencode audience=telemetry-api
+*/
 pub async fn token(
     State(state): State<AppState>,
     Form(req): Form<ClientCredentials>,
