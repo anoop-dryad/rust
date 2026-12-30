@@ -1,6 +1,7 @@
 mod config;
 mod error;
 mod handlers;
+mod jwks;
 mod models;
 mod repo;
 mod routes;
