@@ -7,7 +7,7 @@ use common::{add_readings, create_sensor, insert_reading_at, insert_readings, se
 
 #[sqlx::test]
 async fn create_readings_returns_201(pool: PgPool) {
-    let app = telemetry_api::app(pool);
+    let app = common::test_app(pool);
     let id = create_sensor(&app, "70b3d57ed0001234", "SN-1").await;
     let reading = json!({"value":10.0});
     let uri = format!("/sensors/{id}/readings");
@@ -17,7 +17,7 @@ async fn create_readings_returns_201(pool: PgPool) {
 
 #[sqlx::test]
 async fn negative_reading_returns_400(pool: PgPool) {
-    let app = telemetry_api::app(pool);
+    let app = common::test_app(pool);
     let id = create_sensor(&app, "70b3d57ed0001234", "SN-1").await;
     let (status, _) = send(
         &app,
@@ -30,7 +30,7 @@ async fn negative_reading_returns_400(pool: PgPool) {
 }
 #[sqlx::test]
 async fn create_readings_returns_404(pool: PgPool) {
-    let app = telemetry_api::app(pool);
+    let app = common::test_app(pool);
     let reading = json!({"value":19.0});
     let (status, _) = send(&app, "POST", "/sensors/10/readings", Some(reading)).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
@@ -38,7 +38,7 @@ async fn create_readings_returns_404(pool: PgPool) {
 
 #[sqlx::test]
 async fn list_readings_respect_limit_and_returns_200(pool: PgPool) {
-    let app = telemetry_api::app(pool);
+    let app = common::test_app(pool);
     let id = create_sensor(&app, "70b3d57ed0001234", "SN-1").await;
     add_readings(&app, id, &[2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0]).await;
 
@@ -50,7 +50,7 @@ async fn list_readings_respect_limit_and_returns_200(pool: PgPool) {
 
 #[sqlx::test]
 async fn list_readings_limit_zero_returns_400(pool: PgPool) {
-    let app = telemetry_api::app(pool);
+    let app = common::test_app(pool);
     let id = create_sensor(&app, "70b3d57ed0001234", "SN-1").await;
     let uri = format!("/sensors/{id}/readings");
     let (status, _) = send(&app, "GET", &format!("{uri}?limit=0"), None).await;
@@ -59,7 +59,7 @@ async fn list_readings_limit_zero_returns_400(pool: PgPool) {
 
 #[sqlx::test]
 async fn list_readings_limit_negative_returns_400(pool: PgPool) {
-    let app = telemetry_api::app(pool);
+    let app = common::test_app(pool);
     let id = create_sensor(&app, "70b3d57ed0001234", "SN-1").await;
     let uri = format!("/sensors/{id}/readings");
     let (status, _) = send(&app, "GET", &format!("{uri}?limit=-5"), None).await;
@@ -68,7 +68,7 @@ async fn list_readings_limit_negative_returns_400(pool: PgPool) {
 
 #[sqlx::test]
 async fn list_readings_limit_as_alphabet_returns_400(pool: PgPool) {
-    let app = telemetry_api::app(pool);
+    let app = common::test_app(pool);
     let id = create_sensor(&app, "70b3d57ed0001234", "SN-1").await;
     let uri = format!("/sensors/{id}/readings");
     let (status, _) = send(&app, "GET", &format!("{uri}?limit=abc"), None).await;
@@ -77,14 +77,14 @@ async fn list_readings_limit_as_alphabet_returns_400(pool: PgPool) {
 
 #[sqlx::test]
 async fn list_readings_invalid_sensor_returns_404(pool: PgPool) {
-    let app = telemetry_api::app(pool);
+    let app = common::test_app(pool);
     let (status, _) = send(&app, "GET", "/sensors/999/readings?limit=5", None).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
 }
 
 #[sqlx::test]
 async fn list_readings_invalid_since_returns_400(pool: PgPool) {
-    let app = telemetry_api::app(pool);
+    let app = common::test_app(pool);
     let id = create_sensor(&app, "70b3d57ed0001234", "SN-1").await;
     let uri = format!("/sensors/{id}/readings");
     let (status, _) = send(&app, "GET", &format!("{uri}?since=yesterday"), None).await;
@@ -93,14 +93,14 @@ async fn list_readings_invalid_since_returns_400(pool: PgPool) {
 
 #[sqlx::test]
 async fn list_readings_invalid_sensor_id_type_returns_400(pool: PgPool) {
-    let app = telemetry_api::app(pool);
+    let app = common::test_app(pool);
     let (status, _) = send(&app, "GET", "/sensors/abc/readings?limit=5", None).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
 }
 
 #[sqlx::test]
 async fn stats_returns_count_and_average(pool: PgPool) {
-    let app = telemetry_api::app(pool);
+    let app = common::test_app(pool);
     let id = create_sensor(&app, "70b3d57ed0001234", "SN-1").await;
     add_readings(&app, id, &[2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0]).await;
     let uri = format!("/sensors/{id}/stats");
@@ -112,14 +112,14 @@ async fn stats_returns_count_and_average(pool: PgPool) {
 
 #[sqlx::test]
 async fn stats_readings_sensor_not_found_expects_404(pool: PgPool) {
-    let app = telemetry_api::app(pool);
+    let app = common::test_app(pool);
     let (status, _) = send(&app, "GET", "/sensors/999/stats", None).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
 }
 
 #[sqlx::test]
 async fn stats_with_no_readings_returns_null_average(pool: PgPool) {
-    let app = telemetry_api::app(pool);
+    let app = common::test_app(pool);
     let id = create_sensor(&app, "70b3d57ed0001234", "SN-1").await;
     let uri = format!("/sensors/{id}/stats");
     let (status, stats) = send(&app, "GET", &uri, None).await;
@@ -130,7 +130,7 @@ async fn stats_with_no_readings_returns_null_average(pool: PgPool) {
 
 #[sqlx::test]
 async fn list_limit_above_max_is_clamped_to_1000(pool: PgPool) {
-    let app = telemetry_api::app(pool.clone());
+    let app = common::test_app(pool.clone());
     let id = create_sensor(&app, "AABBCCDD12345588", "SN-1").await;
     insert_readings(&pool, id, 1001).await;
 
@@ -147,7 +147,7 @@ async fn list_limit_above_max_is_clamped_to_1000(pool: PgPool) {
 
 #[sqlx::test]
 async fn list_without_limit_returns_100(pool: PgPool) {
-    let app = telemetry_api::app(pool.clone());
+    let app = common::test_app(pool.clone());
     let id = create_sensor(&app, "AABBCCDD12345588", "SN-1").await;
     insert_readings(&pool, id, 101).await;
 
@@ -158,7 +158,7 @@ async fn list_without_limit_returns_100(pool: PgPool) {
 
 #[sqlx::test]
 async fn list_returns_newest_first(pool: PgPool) {
-    let app = telemetry_api::app(pool.clone());
+    let app = common::test_app(pool.clone());
     let id = create_sensor(&app, "AABBCCDD12345588", "SN-1").await;
     // inserted out of order on purpose: insertion order must not decide the result
     insert_reading_at(&pool, id, 2.0, "2026-12-02T10:00:00Z").await;
@@ -172,7 +172,7 @@ async fn list_returns_newest_first(pool: PgPool) {
 
 #[sqlx::test]
 async fn list_since_includes_readings_at_or_after(pool: PgPool) {
-    let app = telemetry_api::app(pool.clone());
+    let app = common::test_app(pool.clone());
     let id = create_sensor(&app, "AABBCCDD12345588", "SN-1").await;
     insert_reading_at(&pool, id, 1.0, "2026-12-01T10:00:00Z").await;
     insert_reading_at(&pool, id, 2.0, "2026-12-02T10:00:00Z").await;
@@ -192,7 +192,7 @@ async fn list_since_includes_readings_at_or_after(pool: PgPool) {
 
 #[sqlx::test]
 async fn list_future_since_returns_empty(pool: PgPool) {
-    let app = telemetry_api::app(pool.clone());
+    let app = common::test_app(pool.clone());
     let id = create_sensor(&app, "AABBCCDD12345588", "SN-1").await;
     insert_reading_at(&pool, id, 1.0, "2026-12-01T10:00:00Z").await;
 

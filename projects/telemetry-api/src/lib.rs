@@ -13,8 +13,7 @@ use sqlx::{PgPool, postgres::PgPoolOptions};
 use tokio::net::TcpListener;
 use tower_http::trace::TraceLayer;
 
-use auth::jwks::JwksCache;
-use auth::verifier::Verifier;
+pub use auth::{jwks::JwksCache, verifier::Verifier};
 use config::Config;
 use state::AppState;
 

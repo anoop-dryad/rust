@@ -1,3 +1,4 @@
+mod common;
 use axum::{
     body::Body,
     http::{Request, StatusCode},
@@ -7,8 +8,13 @@ use tower::ServiceExt;
 
 #[sqlx::test]
 async fn health_returns_200(pool: PgPool) {
-    let res = telemetry_api::app(pool)
-        .oneshot(Request::builder().uri("/").body(Body::empty()).unwrap())
+    let res = common::test_app(pool)
+        .oneshot(
+            Request::builder()
+                .uri("/health")
+                .body(Body::empty())
+                .unwrap(),
+        )
         .await
         .unwrap();
 
