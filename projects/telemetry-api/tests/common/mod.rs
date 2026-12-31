@@ -64,12 +64,37 @@ pub fn bearer() -> String {
     format!("Bearer {}", sign(&valid_claims()))
 }
 
-/// Sign claims exactly like auth-server does (ES256, typ at+jwt, kid).
+/// Sign exactly like auth-server: ES256, typ at+jwt, our kid, our key.
 pub fn sign(claims: &Value) -> String {
+    sign_with(claims, "at+jwt", &TEST_KEY.kid, &TEST_KEY.encoding)
+}
+
+/// Sign with control over the header and key — for tests that need a *bad* token.
+pub fn sign_with(claims: &Value, typ: &str, kid: &str, key: &EncodingKey) -> String {
     let mut header = Header::new(Algorithm::ES256);
-    header.typ = Some("at+jwt".to_owned());
-    header.kid = Some(TEST_KEY.kid.clone());
-    encode(&header, claims, &TEST_KEY.encoding).expect("sign test token")
+    header.typ = Some(typ.to_owned());
+    header.kid = Some(kid.to_owned());
+    encode(&header, claims, key).expect("sign test token")
+}
+
+#[allow(dead_code)]
+/// Our kid and key, for tests that use `sign_with` but only change one thing.
+pub fn test_kid() -> &'static str {
+    &TEST_KEY.kid
+}
+
+#[allow(dead_code)]
+pub fn test_key() -> &'static EncodingKey {
+    &TEST_KEY.encoding
+}
+
+#[allow(dead_code)]
+/// A key auth-server never published — simulates a forged token.
+pub fn foreign_key() -> EncodingKey {
+    let pem = SecretKey::generate()
+        .to_pkcs8_pem(LineEnding::LF)
+        .expect("encode key");
+    EncodingKey::from_ec_pem(pem.as_bytes()).expect("parse key")
 }
 
 #[allow(dead_code)]
