@@ -5,7 +5,7 @@ use axum::{
 };
 
 use super::verifier::AuthUser;
-use crate::state::AppState;
+use crate::{error::AppError, state::AppState};
 
 /// Why the request was rejected. Both are 401; only the challenge header differs (RFC 6750).
 pub enum AuthRejection {
@@ -56,5 +56,16 @@ impl FromRequestParts<AppState> for AuthUser {
 
         parts.extensions.insert(user.clone());
         Ok(user)
+    }
+}
+
+impl AuthUser {
+    /// 403 unless the token carries `scope`. Call before touching any resource.
+    pub fn require_scope(&self, scope: &'static str) -> Result<(), AppError> {
+        if self.scopes.iter().any(|s| s == scope) {
+            Ok(())
+        } else {
+            Err(AppError::InsufficientScope(scope))
+        }
     }
 }

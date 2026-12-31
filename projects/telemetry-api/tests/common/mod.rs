@@ -22,6 +22,8 @@ use crate::common;
 
 pub const ISSUER: &str = "http://test-issuer";
 pub const AUDIENCE: &str = "telemetry-api";
+/// The client_id in every token from `valid_claims()`.
+pub const TEST_CLIENT: &str = "uplinks-worker";
 
 struct TestKey {
     encoding: EncodingKey,
@@ -54,8 +56,8 @@ pub fn test_app(pool: PgPool) -> axum::Router {
 pub fn valid_claims() -> Value {
     let now = jiff::Timestamp::now().as_second();
     json!({
-        "iss": ISSUER, "aud": AUDIENCE, "sub": "uplinks-worker", "client_id": "uplinks-worker",
-        "scope": "readings:read readings:write", "iat": now, "exp": now + 300, "jti": "test",
+        "iss": ISSUER, "aud": AUDIENCE, "sub": TEST_CLIENT, "client_id": TEST_CLIENT,
+        "scope": "readings:read readings:write sensors:write", "iat": now, "exp": now + 300, "jti": "test",
     })
 }
 
@@ -111,12 +113,12 @@ pub async fn add_readings(app: &Router, sensor_id: i64, values: &[f64]) {
     }
 }
 #[allow(dead_code)]
-pub async fn create_sensor(app: &Router, eui: &str, serial: &str) -> i64 {
+pub async fn create_sensor(app: &Router, site_id: i64, eui: &str, serial: &str) -> i64 {
     let (status, body) = send(
         app,
         "POST",
         "/sensors",
-        Some(json!({"eui": eui, "serial_id": serial})),
+        Some(json!({"eui": eui, "serial_id": serial, "site_id":site_id})),
     )
     .await;
     assert_eq!(status, StatusCode::CREATED);
@@ -185,4 +187,50 @@ pub fn values(list: &serde_json::Value) -> Vec<f64> {
         .iter()
         .map(|r| r["value"].as_f64().unwrap())
         .collect()
+}
+
+#[allow(dead_code)]
+pub async fn insert_org(pool: &PgPool, parent: Option<i64>, name: &str) -> i64 {
+    sqlx::query_scalar("INSERT INTO organizations (parent_id, name) VALUES ($1, $2) RETURNING id")
+        .bind(parent)
+        .bind(name)
+        .fetch_one(pool)
+        .await
+        .expect("insert organization")
+}
+
+#[allow(dead_code)]
+pub async fn insert_site(pool: &PgPool, organization_id: i64, name: &str) -> i64 {
+    sqlx::query_scalar("INSERT INTO sites (organization_id, name) VALUES ($1, $2) RETURNING id")
+        .bind(organization_id)
+        .bind(name)
+        .fetch_one(pool)
+        .await
+        .expect("insert site")
+}
+
+#[allow(dead_code)]
+pub async fn assign_client(pool: &PgPool, client_id: &str, organization_id: i64) {
+    sqlx::query("INSERT INTO client_organizations (client_id, organization_id) VALUES ($1, $2)")
+        .bind(client_id)
+        .bind(organization_id)
+        .execute(pool)
+        .await
+        .expect("assign client");
+}
+
+#[allow(dead_code)]
+/// For tests that don't care about tenancy: a root org with one site, the test client assigned to root.
+pub async fn default_site(pool: &PgPool) -> i64 {
+    let root = insert_org(pool, None, "root").await;
+    assign_client(pool, TEST_CLIENT, root).await;
+    insert_site(pool, root, "test-site").await
+}
+
+#[allow(dead_code)]
+/// A valid token carrying exactly these scopes (space-separated).
+pub fn bearer_with_scopes(scopes: &str) -> String {
+    let mut claims = valid_claims();
+    claims["scope"] = json!(scopes);
+    format!("Bearer {}", sign(&claims))
 }
