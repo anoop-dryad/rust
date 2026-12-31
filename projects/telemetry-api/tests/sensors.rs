@@ -7,7 +7,7 @@ use serde_json::json;
 
 #[sqlx::test]
 async fn create_sensor_201(pool: PgPool) {
-    let app = telemetry_api::app(pool);
+    let app = common::test_app(pool);
     let (status, _) = send(
         &app,
         "POST",
@@ -20,7 +20,7 @@ async fn create_sensor_201(pool: PgPool) {
 
 #[sqlx::test]
 async fn duplicate_eui_returns_409_conflict(pool: PgPool) {
-    let app = telemetry_api::app(pool);
+    let app = common::test_app(pool);
     create_sensor(&app, "AABBCCDD12345588", "SN-FW-1").await;
     let (status, _) = send(
         &app,
@@ -35,7 +35,7 @@ async fn duplicate_eui_returns_409_conflict(pool: PgPool) {
 
 #[sqlx::test]
 async fn duplicate_serial_returns_409_conflict(pool: PgPool) {
-    let app = telemetry_api::app(pool);
+    let app = common::test_app(pool);
     create_sensor(&app, "AABBCCDD12345588", "SN-FW-1").await;
     let (status, _) = send(
         &app,
@@ -50,7 +50,7 @@ async fn duplicate_serial_returns_409_conflict(pool: PgPool) {
 
 #[sqlx::test]
 async fn invalid_eui_returns_422(pool: PgPool) {
-    let app = telemetry_api::app(pool);
+    let app = common::test_app(pool);
     for eui in [
         "AABBC99878787779797",     // 19 chars: odd length
         "70b3d57ed00012",          // 14 hex chars: 7 bytes, too short

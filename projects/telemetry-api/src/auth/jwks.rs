@@ -46,12 +46,18 @@ impl JwksCache {
                 }
             }
         };
-        Ok(Self {
+
+        Ok(Self::with_keys(url, keys))
+    }
+
+    /// Build the cache from keys you already have (tests; also used by `load`).
+    pub fn with_keys(url: &str, keys: JwkSet) -> Self {
+        Self {
             url: url.to_owned(),
-            client,
+            client: reqwest::Client::new(),
             keys: RwLock::new(keys),
             refresh: Mutex::new(Instant::now()),
-        })
+        }
     }
 
     pub async fn get(&self, kid: &str) -> Option<DecodingKey> {

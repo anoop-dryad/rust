@@ -3,9 +3,74 @@ use axum::{
     body::Body,
     http::{Request, StatusCode, header},
 };
+use jsonwebtoken::{
+    Algorithm, EncodingKey, Header, encode,
+    jwk::{Jwk, JwkSet, ThumbprintHash},
+};
+use p256::{
+    SecretKey,
+    elliptic_curve::Generate,
+    pkcs8::{EncodePrivateKey, LineEnding},
+};
 use serde_json::{Value, json};
 use sqlx::PgPool;
+use std::sync::LazyLock;
+use telemetry_api::{JwksCache, Verifier};
 use tower::ServiceExt;
+
+use crate::common;
+
+pub const ISSUER: &str = "http://test-issuer";
+pub const AUDIENCE: &str = "telemetry-api";
+
+struct TestKey {
+    encoding: EncodingKey,
+    kid: String,
+    jwks: JwkSet,
+}
+
+/// One key per test binary — plays the role of auth-server's signing key.
+static TEST_KEY: LazyLock<TestKey> = LazyLock::new(|| {
+    let pem = SecretKey::generate()
+        .to_pkcs8_pem(LineEnding::LF)
+        .expect("encode test key");
+    let encoding = EncodingKey::from_ec_pem(pem.as_bytes()).expect("parse test key");
+    let mut jwk = Jwk::from_encoding_key(&encoding, Algorithm::ES256).expect("build jwk");
+    let kid = jwk.thumbprint(ThumbprintHash::SHA256).expect("thumbprint");
+    jwk.common.key_id = Some(kid.clone());
+    TestKey {
+        encoding,
+        kid,
+        jwks: JwkSet { keys: vec![jwk] },
+    }
+});
+
+pub fn test_app(pool: PgPool) -> axum::Router {
+    let jwks = JwksCache::with_keys("http://jwks.invalid", TEST_KEY.jwks.clone());
+    telemetry_api::app(pool, Verifier::new(jwks, ISSUER, AUDIENCE))
+}
+
+/// Claims of a valid token; tests change one field to make it invalid.
+pub fn valid_claims() -> Value {
+    let now = jiff::Timestamp::now().as_second();
+    json!({
+        "iss": ISSUER, "aud": AUDIENCE, "sub": "uplinks-worker", "client_id": "uplinks-worker",
+        "scope": "readings:read readings:write", "iat": now, "exp": now + 300, "jti": "test",
+    })
+}
+
+/// "Authorization" header value with a valid token.
+pub fn bearer() -> String {
+    format!("Bearer {}", sign(&valid_claims()))
+}
+
+/// Sign claims exactly like auth-server does (ES256, typ at+jwt, kid).
+pub fn sign(claims: &Value) -> String {
+    let mut header = Header::new(Algorithm::ES256);
+    header.typ = Some("at+jwt".to_owned());
+    header.kid = Some(TEST_KEY.kid.clone());
+    encode(&header, claims, &TEST_KEY.encoding).expect("sign test token")
+}
 
 #[allow(dead_code)]
 pub async fn add_readings(app: &Router, sensor_id: i64, values: &[f64]) {
@@ -40,7 +105,10 @@ pub async fn send(
     uri: &str,
     body: Option<Value>,
 ) -> (StatusCode, Value) {
-    let mut req = Request::builder().method(method).uri(uri);
+    let mut req = Request::builder()
+        .method(method)
+        .uri(uri)
+        .header("authorization", common::bearer());
     let body = match body {
         Some(v) => {
             req = req.header(header::CONTENT_TYPE, "application/json");
