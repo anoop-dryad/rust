@@ -1,3 +1,4 @@
+use crate::auth::verifier::AuthUser;
 use crate::error::AppError;
 use crate::models::readings::{ListParams, NewReading, Reading, Stats};
 use crate::repo;
@@ -6,12 +7,13 @@ use axum::extract::{Path, Query};
 use axum::{Json, extract::State, http::StatusCode};
 
 pub async fn stats(
-    Path(sensor_id): Path<i64>,
     State(state): State<AppState>,
+    user: AuthUser,
+    Path(sensor_id): Path<i64>,
 ) -> Result<Json<Stats>, AppError> {
-    let exists = repo::sensors::exists(&state.pool, sensor_id).await?;
-    if !exists {
-        return Err(AppError::NotFound(format!("sensor {sensor_id} not found")));
+    user.require_scope("readings:read")?;
+    if !repo::access::sensor_visible(&state.pool, &user.client_id, sensor_id).await? {
+        return Err(AppError::NotFound("sensor not found".into()));
     }
 
     let reading_stats = repo::readings::stats(&state.pool, sensor_id).await?;
@@ -22,22 +24,31 @@ pub async fn stats(
 }
 
 pub async fn create(
-    Path(sensor_id): Path<i64>,
     State(state): State<AppState>,
+    user: AuthUser,
+    Path(sensor_id): Path<i64>,
     Json(reading): Json<NewReading>,
 ) -> Result<StatusCode, AppError> {
+    user.require_scope("readings:write")?;
     if reading.value < 0.0 {
         return Err(AppError::BadRequest("reading cannot be negative".into()));
     }
+
+    if !repo::access::sensor_visible(&state.pool, &user.client_id, sensor_id).await? {
+        return Err(AppError::NotFound("sensor not found".into()));
+    }
+
     repo::readings::insert(&state.pool, reading.value, sensor_id).await?;
     Ok(StatusCode::CREATED)
 }
 
 pub async fn list(
-    Path(sensor_id): Path<i64>,
     State(state): State<AppState>,
+    user: AuthUser,
+    Path(sensor_id): Path<i64>,
     Query(params): Query<ListParams>,
 ) -> Result<Json<Vec<Reading>>, AppError> {
+    user.require_scope("readings:read")?;
     let limit = params.limit.unwrap_or(100);
     if limit <= 0 {
         return Err(AppError::BadRequest(
@@ -45,14 +56,13 @@ pub async fn list(
         ));
     }
     let limit = limit.min(1000);
-    let exists = repo::sensors::exists(&state.pool, sensor_id).await?;
-    if !exists {
-        return Err(AppError::NotFound(format!("sensor {sensor_id} not found")));
-    }
-
     let filter = repo::readings::ReadingFilter {
         since: params.since,
     };
+
+    if !repo::access::sensor_visible(&state.pool, &user.client_id, sensor_id).await? {
+        return Err(AppError::NotFound("sensor not found".into()));
+    }
 
     let readings = repo::readings::list(&state.pool, sensor_id, &filter, limit)
         .await?

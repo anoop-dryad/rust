@@ -1,10 +1,13 @@
-use axum::http::StatusCode;
+use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Json, Response};
 use serde::Serialize;
+use serde_json::json;
+
 pub enum AppError {
     BadRequest(String),
     NotFound(String),
     Conflict(String),
+    InsufficientScope(&'static str),
     Database(sqlx::Error),
 }
 
@@ -19,6 +22,15 @@ impl IntoResponse for AppError {
             AppError::BadRequest(m) => (StatusCode::BAD_REQUEST, m),
             AppError::Conflict(m) => (StatusCode::CONFLICT, m),
             AppError::NotFound(m) => (StatusCode::NOT_FOUND, m),
+            AppError::InsufficientScope(scope) => {
+                let challenge = format!(r#"Bearer error="insufficient_scope", scope="{scope}""#);
+                return (
+                    StatusCode::FORBIDDEN,
+                    [(header::WWW_AUTHENTICATE, challenge)],
+                    Json(json!({ "error": "insufficient_scope" })),
+                )
+                    .into_response();
+            }
             AppError::Database(e) => {
                 tracing::error!("database error: {e}");
                 (
