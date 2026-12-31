@@ -20,9 +20,10 @@ use state::AppState;
 
 pub fn app(pool: PgPool, verifier: Verifier) -> Router {
     let verifier = Arc::new(verifier);
-    routes::router()
+    let state = AppState { pool, verifier };
+    routes::router(state.clone())
         .layer(TraceLayer::new_for_http())
-        .with_state(AppState { pool, verifier })
+        .with_state(state)
 }
 
 pub async fn run() {
