@@ -1,6 +1,6 @@
 # Rust iterators — reference with examples
 
-Companion docs: [`rust-conversions.md`](rust-conversions.md) · [`rust-daily-katas.md`](rust-daily-katas.md).
+Companion docs: [`conversions.md`](conversions.md) · [`daily-katas.md`](daily-katas.md).
 Every example was compiled and run with Rust 1.97 (2027-01-01); `// →` shows the real output. Paste blocks into `fn main() { … }` on play.rust-lang.org. Std docs: https://doc.rust-lang.org/std/iter/trait.Iterator.html (all methods), https://doc.rust-lang.org/std/primitive.slice.html (slice methods), Rust Book ch. 13.2 https://doc.rust-lang.org/book/ch13-02-iterators.html.
 
 ---
