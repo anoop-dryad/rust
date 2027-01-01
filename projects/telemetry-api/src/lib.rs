@@ -11,6 +11,7 @@ use std::sync::Arc;
 use axum::Router;
 use sqlx::{PgPool, postgres::PgPoolOptions};
 use tokio::net::TcpListener;
+use tokio::signal::unix::{SignalKind, signal};
 use tower_http::trace::TraceLayer;
 
 pub use auth::{jwks::JwksCache, verifier::Verifier};
@@ -46,11 +47,43 @@ pub async fn run() {
         .expect("could not load JWKS from auth-server");
     let verifier = Verifier::new(jwks, &config.auth_issuer, &config.auth_audience);
 
-    let app = app(pool, verifier);
+    let app = app(pool.clone(), verifier);
     let listener = TcpListener::bind(("0.0.0.0", config.port))
         .await
         .expect("failed to bind port");
 
     tracing::info!("listening on {}", listener.local_addr().unwrap());
-    axum::serve(listener, app).await.unwrap();
+    axum::serve(listener, app)
+        .with_graceful_shutdown(shutdown_signal())
+        .await
+        .expect("server error");
+
+    pool.close().await; // let Postgres know we're leaving, instead of dropping connections
+    tracing::info!("shutdown complete");
+}
+
+async fn shutdown_signal() {
+    let ctrl_c = async {
+        tokio::signal::ctrl_c()
+            .await
+            .expect("failed to install ctrl_c");
+    };
+
+    #[cfg(unix)]
+    let terminate = async {
+        signal(SignalKind::terminate())
+            .expect("failed to install SIGTERM handler")
+            .recv()
+            .await;
+    };
+
+    #[cfg(not(unix))]
+    let terminate = std::future::pending::<()>();
+
+    tokio::select! {
+        ()= ctrl_c=> {},
+        ()=terminate=>{}
+    }
+
+    tracing::info!("shutdown signal received, finishing in-flight requests");
 }
