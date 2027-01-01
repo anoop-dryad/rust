@@ -37,13 +37,6 @@ pub async fn run() {
         .init();
 
     let config = Config::from_env();
-    let pool = PgPoolOptions::new()
-        .max_connections(20)
-        .connect(&config.database_url)
-        .await
-        .expect("failed to connect to DATABASE_URL");
-    sqlx::migrate!().run(&pool).await.expect("migration failed");
-
     let client: reqwest::Client = reqwest::Client::new();
     let discovery = with_retries("auth-server discovery", 5, async || {
         Discovery::fetch(&client, &config.auth_issuer).await
@@ -64,6 +57,13 @@ pub async fn run() {
         .await
         .expect("could not load JWKS");
     let verifier = Verifier::new(jwks, &config.auth_issuer, &config.auth_audience);
+
+    let pool = PgPoolOptions::new()
+        .max_connections(20)
+        .connect(&config.database_url)
+        .await
+        .expect("failed to connect to DATABASE_URL");
+    sqlx::migrate!().run(&pool).await.expect("migration failed");
 
     let app = app(pool.clone(), verifier);
     let listener = TcpListener::bind(("0.0.0.0", config.port))
