@@ -1,6 +1,6 @@
 # Rust daily katas (15–20 minutes, weekdays from 2027-01-04)
 
-Purpose: keep Rust sharp while Go is the main language. Reference docs: [`rust-conversions.md`](rust-conversions.md) and [`rust-iterators.md`](rust-iterators.md).
+Purpose: keep Rust sharp while Go is the main language. Reference docs: [`conversions.md`](conversions.md) and [`iterators.md`](iterators.md).
 
 **Schedule (scheduled tasks, set up 2027-01-01):** weekdays at **08:21** Berlin time the day's kata arrives (task, functions practised, one hint — no solution); at **20:43** a conditional reminder ("if you haven't done it yet…" — the task can't see whether it's done). Kata number = weekdays counted from Monday 2027-01-04 (kata 1) → kata 20 on 2027-01-29, then it cycles. Push notifications need the Claude app on a phone with notifications allowed; otherwise turn on email in each task's settings.
 
