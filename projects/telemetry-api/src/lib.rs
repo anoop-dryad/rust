@@ -4,18 +4,20 @@ mod error;
 mod handlers;
 mod models;
 mod repo;
+mod retry;
 mod routes;
 mod state;
-use std::sync::Arc;
 
 use axum::Router;
 use sqlx::{PgPool, postgres::PgPoolOptions};
+use std::sync::Arc;
 use tokio::net::TcpListener;
-use tokio::signal::unix::{SignalKind, signal};
 use tower_http::trace::TraceLayer;
 
+use auth::discovery::Discovery;
 pub use auth::{jwks::JwksCache, verifier::Verifier};
 use config::Config;
+use retry::with_retries;
 use state::AppState;
 
 pub fn app(pool: PgPool, verifier: Verifier) -> Router {
@@ -42,9 +44,25 @@ pub async fn run() {
         .expect("failed to connect to DATABASE_URL");
     sqlx::migrate!().run(&pool).await.expect("migration failed");
 
-    let jwks = JwksCache::load(&config.auth_jwks_url)
+    let client: reqwest::Client = reqwest::Client::new();
+    let discovery = with_retries("auth-server discovery", 5, async || {
+        Discovery::fetch(&client, &config.auth_issuer).await
+    })
+    .await
+    .expect("could not reach auth-server's discovery document");
+
+    if discovery.issuer != config.auth_issuer {
+        tracing::error!(
+            configured = %config.auth_issuer,
+            advertised = %discovery.issuer,
+            "AUTH_ISSUER does not match the issuer auth-server advertises"
+        );
+        std::process::exit(1);
+    }
+
+    let jwks = JwksCache::load(&discovery.jwks_uri)
         .await
-        .expect("could not load JWKS from auth-server");
+        .expect("could not load JWKS");
     let verifier = Verifier::new(jwks, &config.auth_issuer, &config.auth_audience);
 
     let app = app(pool.clone(), verifier);
@@ -71,7 +89,7 @@ async fn shutdown_signal() {
 
     #[cfg(unix)]
     let terminate = async {
-        signal(SignalKind::terminate())
+        tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
             .expect("failed to install SIGTERM handler")
             .recv()
             .await;
@@ -81,8 +99,8 @@ async fn shutdown_signal() {
     let terminate = std::future::pending::<()>();
 
     tokio::select! {
-        ()= ctrl_c=> {},
-        ()=terminate=>{}
+        () = ctrl_c => {},
+        () = terminate => {}
     }
 
     tracing::info!("shutdown signal received, finishing in-flight requests");
