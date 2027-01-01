@@ -1,9 +1,9 @@
+use crate::retry::with_retries;
 use jsonwebtoken::{DecodingKey, jwk::JwkSet};
 use std::{sync::RwLock, time::Duration};
 use tokio::sync::Mutex;
 use tokio::time::Instant;
 
-const MAX_ATTEMPT: u32 = 5;
 const MIN_REFRESH_INTERVAL: Duration = Duration::from_secs(30);
 
 pub struct JwksCache {
@@ -31,23 +31,14 @@ impl JwksCache {
     }
 
     pub async fn load(url: &str) -> Result<Self, reqwest::Error> {
-        let client = reqwest::Client::new();
-        let mut delay = Duration::from_secs(1);
-        let mut attempt = 1;
-        let keys = loop {
-            match Self::fetch(&client, url).await {
-                Ok(keys) => break keys,
-                Err(e) if attempt == MAX_ATTEMPT => return Err(e),
-                Err(e) => {
-                    tracing::warn!(attempt, error = %e, "JWKS fetch failed, retrying in {delay:?}");
-                    tokio::time::sleep(delay).await;
-                    delay *= 2;
-                    attempt += 1;
-                }
-            }
-        };
+        let client: reqwest::Client = reqwest::Client::new();
+        let jwks_with_retries = with_retries("auth server jwks", 5, async || {
+            Self::fetch(&client, url).await
+        })
+        .await
+        .expect("could not reach auth-server's jwks url");
 
-        Ok(Self::with_keys(url, keys))
+        Ok(Self::with_keys(url, jwks_with_retries))
     }
 
     /// Build the cache from keys you already have (tests; also used by `load`).
