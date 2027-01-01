@@ -1,6 +1,6 @@
 # Rust conversions — reference with examples
 
-Companion docs: [`rust-iterators.md`](rust-iterators.md) · [`rust-daily-katas.md`](rust-daily-katas.md).
+Companion docs: [`iterators.md`](iterators.md) · [`daily-katas.md`](daily-katas.md).
 Every example was compiled and run with Rust 1.97 (2027-01-01); the `// →` comments show the real output. Paste any block into `fn main() { … }` on play.rust-lang.org. Std docs: https://doc.rust-lang.org/std/convert/ (the traits), plus the pages for `Option`, `Result`, `str`, `String`, primitive numbers.
 
 **Python contrast:** Python converts implicitly (`int("42")`, `str(x)`, mixing ints and floats, truthiness). Rust never converts between types silently — every conversion is a visible call, and the ones that can fail return `Result`/`Option`.
